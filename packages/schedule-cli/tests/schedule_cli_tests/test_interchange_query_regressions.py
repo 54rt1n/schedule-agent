@@ -374,7 +374,7 @@ async def test_participant_query_excludes_unrelated_tasks(database):
             "event": {
                 "kind": "timed",
                 "title": "With Alex",
-                "participant_identifiers": ["alex@example.com"],
+                "participants": [{"attendee":{"address":"mailto:alex@example.com"}}],
                 "start_time": "2030-01-07T12:00:00Z",
                 "end_time": "2030-01-07T13:00:00Z",
             }

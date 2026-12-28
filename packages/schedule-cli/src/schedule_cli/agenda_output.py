@@ -85,8 +85,8 @@ def continuous_spans(entries):
 
     def matches(left, right):
         return all(left.row.get(key) == right.row.get(key) for key in fields) and left.row.get(
-            "participant_identifiers", []
-        ) == right.row.get("participant_identifiers", [])
+            "participants", []
+        ) == right.row.get("participants", [])
 
     for entry in sorted(entries, key=lambda e: e.start.timestamp()):
         owner = ZoneInfo(entry.row.get("time_zone") or entry.start.tzinfo.key)
@@ -145,8 +145,11 @@ def detail_lines(row):
     for field in ("description", "notes"):
         if row.get(field):
             yield from ("      " + line for line in row[field].splitlines())
-    if row.get("participant_identifiers"):
-        yield "      With: " + ", ".join(row["participant_identifiers"])
+    if row.get("participants"):
+        yield "      With: " + ", ".join(
+            p["attendee"]["address"] if p.get("attendee") else f"contact:{p['contact_id']}"
+            for p in row["participants"]
+        )
 
 
 def format_agenda(result, context, *, details=False):

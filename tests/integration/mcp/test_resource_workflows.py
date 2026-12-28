@@ -8,7 +8,7 @@ import pytest
 from mcp.server import MCPServer
 from schedule_core.core.settings import Settings
 from schedule_core.db.service import DatabaseService
-from schedule_core.storage import migrate
+from schedule_core.storage import initialize_schema
 from schedule_mcp.handlers import register_handlers
 
 
@@ -20,7 +20,7 @@ async def test_agent_resource_workflows(tmp_path):
         default_timezone="America/Chicago",
     )
     db = DatabaseService.from_settings(settings)
-    await migrate(db)
+    await initialize_schema(db)
     (tmp_path / "config.json").write_text('{"default_timezone":"America/Chicago"}')
     mcp = MCPServer("resources")
     register_handlers(mcp, db, settings)

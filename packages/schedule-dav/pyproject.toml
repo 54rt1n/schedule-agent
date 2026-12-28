@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "schedule-dav"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+license = "AGPL-3.0-or-later"
+dependencies = [
+  "schedule-core>=0.1,<0.2",
+  "aiohttp>=3.12,<4",
+  "alembic>=1.12,<2",
+  "icalendar>=7.3,<8",
+  "sqlalchemy[asyncio]>=2.0.40,<2.1",
+  "vobject==0.9.13",
+  "xandikos==0.4.11",
+]
+
+[project.entry-points."schedule_core.sqlite_schema"]
+disposable = "schedule_dav.lab_schema:LAB_SCHEMA"
+
+[dependency-groups]
+dev = ["schedule-cli", "schedule-mcp", "pytest>=8", "pytest-asyncio>=1", "ruff"]
+
+[tool.uv.sources]
+schedule-core = { workspace = true }
+schedule-cli = { workspace = true }
+schedule-mcp = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/schedule_dav"]

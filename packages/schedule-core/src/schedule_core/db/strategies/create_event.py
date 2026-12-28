@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from schedule_core.core.exceptions import ConflictError
 from schedule_core.core.logging_config import get_logger
-from schedule_core.db.models import Event, Participant
+from schedule_core.db.models import Event
 from schedule_core.db.service import DatabaseService
 from schedule_core.db.strategies.base import DatabaseExecutionStrategy
 from schedule_core.db.strategies.get_events_in_range import GetEventsInRangeStrategy
@@ -22,6 +22,8 @@ logger = get_logger(__name__)
 
 class CreateEventStrategy(DatabaseExecutionStrategy[EventCreate, Event]):
     """Strategy for creating a new event and its participants in the database."""
+
+    writer = True
 
     def __init__(
         self,
@@ -36,9 +38,7 @@ class CreateEventStrategy(DatabaseExecutionStrategy[EventCreate, Event]):
         self.conflict_resolver = conflict_resolver
         self.get_events_in_range_strategy = get_events_in_range_strategy
 
-    async def _run(
-        self, session: AsyncSession, data: EventCreate
-    ) -> Event:
+    async def _run(self, session: AsyncSession, data: EventCreate) -> Event:
         """
         Core logic for creating the event, including conflict check.
         Args:
@@ -51,6 +51,20 @@ class CreateEventStrategy(DatabaseExecutionStrategy[EventCreate, Event]):
         """
         logger.info(f"Executing CreateEventStrategy for: {data.title}")
 
+        # A single overlap window cannot validate later occurrences.
+        if data.rrule:
+            from schedule_core import calendar_service as core
+
+            try:
+                saved = await core.create_event(session, data)
+            except core.ApplicationError as error:
+                if error.code == "conflict":
+                    raise ConflictError(
+                        conflicts=[{"event": e} for e in error.conflicts]
+                    ) from error
+                raise
+            return await core.get_event(session, saved.id)
+
         # 1. Conflict Check (moved inside _run to be part of the transaction)
         logger.debug("Performing conflict check within CreateEventStrategy._run")
         # Determine time range for fetching potential conflicts (aware UTC)
@@ -59,58 +73,40 @@ class CreateEventStrategy(DatabaseExecutionStrategy[EventCreate, Event]):
 
         get_events = TimeRange(start_time=start_aware_utc, end_time=end_aware_utc)
 
-        potential_conflicts = await self.get_events_in_range_strategy.execute(data=get_events)
+        potential_conflicts = await self.get_events_in_range_strategy._run(session, get_events)
         logger.debug(f"Fetched {len(potential_conflicts)} potential conflicts for check.")
 
         # Perform check using the refactored resolver
         conflicts = await self.conflict_resolver.detect_conflicts(data, potential_conflicts)
         if conflicts:
             # Format conflicts into the message string
-            logger.warning(f"Conflict detected by strategy. Conflicts: {conflicts}")
-            raise ConflictError(conflicts=conflicts)
+            logger.warning("Scheduling conflict detected")
+            # Rollback expires ORM objects. Materialize before crossing the transaction.
+            from schedule_core.calendar_service import detail
+
+            raise ConflictError(conflicts=[{"event": detail(c["event"])} for c in conflicts])
         logger.debug("No conflicts detected.")
 
-        # 2. Convert times and Create Event (original logic)
-        start_utc_aware = self.date_utils.normalize_to_utc(data.start_time, tz_name=data.time_zone)
-        end_utc_aware = self.date_utils.normalize_to_utc(data.end_time, tz_name=data.time_zone)
-        start_utc_naive = start_utc_aware.replace(tzinfo=None)
-        end_utc_naive = end_utc_aware.replace(tzinfo=None)
+        from schedule_core.calendar_service import create_event
 
-        db_event = Event(
-            title=data.title,
-            start_time=start_utc_naive,
-            end_time=end_utc_naive,
-            time_zone=data.time_zone,
-            location=data.location,
-            rrule=data.rrule,
-            notes=data.notes,
-        )
-        session.add(db_event)
-        await session.flush()
-        logger.debug(f"Flushed event '{db_event.title}', assigned ID: {db_event.id}")
-
-        # 3. Create Participants
-        if data.participant_identifiers:
-            participants = [
-                Participant(event_id=db_event.id, identifier=identifier)
-                for identifier in data.participant_identifiers
-            ]
-            session.add_all(participants)
-            logger.debug(f"Added {len(participants)} participants for event ID: {db_event.id}")
-            await session.flush()
-            await session.refresh(db_event, attribute_names=["participants"])
-            logger.debug(f"Refreshed participants relation for event ID: {db_event.id}")
+        db_event = await create_event(session, data, allow_overlap=True)
 
         # 4. Refresh and Return
         # Re-query to ensure all relationships are loaded correctly before returning
         # This might be slightly inefficient but ensures the returned object is complete
-        stmt = select(Event).options(
-            selectinload(Event.participants)
-            # Add other relationships if needed
-            ).where(Event.id == db_event.id)
+        stmt = (
+            select(Event)
+            .options(
+                selectinload(Event.participants)
+                # Add other relationships if needed
+            )
+            .where(Event.id == db_event.id)
+        )
         result = await session.execute(stmt)
-        refreshed_event = result.scalar_one() # Use scalar_one assuming event must exist
-        logger.info(f"Refreshed event '{refreshed_event.title}' (ID: {refreshed_event.id}) with participants.")
+        refreshed_event = result.scalar_one()  # Use scalar_one assuming event must exist
+        logger.info(
+            f"Refreshed event '{refreshed_event.title}' (ID: {refreshed_event.id}) with participants."
+        )
 
         return refreshed_event
 

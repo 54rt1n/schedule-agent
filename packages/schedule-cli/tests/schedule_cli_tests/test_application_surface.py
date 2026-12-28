@@ -262,11 +262,10 @@ def test_participants_calendars_and_availability(tmp_path):
         "set",
         eid,
         "--data",
-        '{"identifiers":["alex@example.com"]}',
+        '{"participants":[{"attendee":{"address":"mailto:alex@example.com"}}]}',
     )
-    assert cli(tmp_path, "events", "get", eid)["event"]["participant_identifiers"] == [
-        "alex@example.com"
-    ]
+    [guest] = cli(tmp_path, "events", "get", eid)["event"]["participants"]
+    assert guest["attendee"]["address"] == "mailto:alex@example.com"
     slots = cli(
         tmp_path,
         "availability",

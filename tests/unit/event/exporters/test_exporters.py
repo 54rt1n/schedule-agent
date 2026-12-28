@@ -54,8 +54,8 @@ def sample_event_detailed() -> Event:
     """Provides a more detailed sample Event object (naive UTC) with participants."""
     event_id = uuid.uuid4()
     participants_data = [
-        Participant(id=uuid.uuid4(), event_id=event_id, identifier="alice@example.com"),
-        Participant(id=uuid.uuid4(), event_id=event_id, identifier="bob@test.org"),
+        Participant(position=0, event_id=event_id, attendee={"address":"mailto:alice@example.com"}),
+        Participant(position=1, event_id=event_id, attendee={"address":"mailto:bob@test.org"}),
     ]
     return Event(
         id=event_id,
@@ -142,7 +142,7 @@ def test_ical_export_simple_event(ical_exporter: ICalExporter, sample_event_simp
     assert "END:VCALENDAR" in ics_string
     assert "BEGIN:VEVENT" in ics_string
     assert "END:VEVENT" in ics_string
-    assert f"UID:{sample_event_simple.id}@scheduling-agent" in ics_string
+    assert f"UID:{sample_event_simple.uid}" in ics_string
     assert f"SUMMARY:{sample_event_simple.title}" in ics_string
     # Check if dates are correctly formatted with timezone adjustment
     # NY is UTC-4 in July
@@ -162,7 +162,7 @@ def test_ical_export_detailed_event(ical_exporter: ICalExporter, sample_event_de
     parsed_cal = Calendar.from_ical(ics_string)
     exported_event = None
     for component in parsed_cal.walk():
-        if component.name == "VEVENT" and component.get("uid") == f"{sample_event_detailed.id}@scheduling-agent":
+        if component.name == "VEVENT" and component.get("uid") == sample_event_detailed.uid:
             exported_event = component
             break
 
@@ -195,7 +195,7 @@ def test_ical_export_detailed_event(ical_exporter: ICalExporter, sample_event_de
     if not isinstance(attendees, list):
         attendees = [attendees]
     assert len(attendees) == len(sample_event_detailed.participants)
-    expected_attendees = {f"MAILTO:{p.identifier}" for p in sample_event_detailed.participants}
+    expected_attendees = {p.attendee["address"] for p in sample_event_detailed.participants}
     actual_attendees = {str(a) for a in attendees}  # Convert vCalAddress to string
     assert actual_attendees == expected_attendees
 
@@ -213,8 +213,8 @@ def test_ical_export_multiple_events(
     assert ics_string.count("BEGIN:VEVENT") == 2
     assert ics_string.count("END:VEVENT") == 2
     # Check UIDs are present
-    assert f"UID:{sample_event_simple.id}@scheduling-agent" in ics_string
-    assert f"UID:{sample_event_detailed.id}@scheduling-agent" in ics_string
+    assert f"UID:{sample_event_simple.uid}" in ics_string
+    assert f"UID:{sample_event_detailed.uid}" in ics_string
 
 
 def test_ical_export_multiple_events_same_day(
@@ -231,9 +231,9 @@ def test_ical_export_multiple_events_same_day(
     assert ics_string.count("END:VEVENT") == 2
 
     # Check UIDs and summaries are present
-    assert f"UID:{sample_event_same_day_1.id}@scheduling-agent" in ics_string
+    assert f"UID:{sample_event_same_day_1.uid}" in ics_string
     assert f"SUMMARY:{sample_event_same_day_1.title}" in ics_string
-    assert f"UID:{sample_event_same_day_2.id}@scheduling-agent" in ics_string
+    assert f"UID:{sample_event_same_day_2.uid}" in ics_string
     assert f"SUMMARY:{sample_event_same_day_2.title}" in ics_string
 
 
@@ -334,10 +334,9 @@ def test_orgmode_export_detailed_event(
     assert f":TIMEZONE: {sample_event_detailed.time_zone}" in org_string
     assert f":RRULE: {sample_event_detailed.rrule}" in org_string
     # Check participants property
-    expected_participants = ", ".join(
-        sorted([p.identifier for p in sample_event_detailed.participants])
-    )
-    assert f":PARTICIPANTS: {expected_participants}" in org_string
+    import json
+    guests = json.loads(org_string.split(":GUESTS_JSON: ")[1].splitlines()[0])
+    assert guests == [p.attendee for p in sample_event_detailed.participants]
     assert ":END:" in org_string
     assert sample_event_detailed.notes in org_string
 

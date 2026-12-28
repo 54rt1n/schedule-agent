@@ -9,6 +9,7 @@ from datetime import datetime, UTC
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from schedule_core.contact_channels import apply_channels
 from schedule_core.db.models import Contact
 from schedule_core.db.dao import ContactUpdate, ContactGetById # DAO needed for getting existing
 from schedule_core.db.service import DatabaseService
@@ -39,18 +40,16 @@ class UpdateContactStrategy(DatabaseExecutionStrategy[UpdateInput, Contact]):
             raise ContactNotFoundError(contact_id=contact_id)
 
         # Apply updates from the DAO
-        update_dict = update_data.model_dump(exclude_unset=True)
-        updated = False
-        for key, value in update_dict.items():
-            if hasattr(contact, key):
-                setattr(contact, key, value)
-                updated = True
-
-        if not updated:
+        update_dict = update_data.model_dump(include=update_data.model_fields_set)
+        if not update_dict:
             logger.info(f"No fields provided to update for contact ID: {contact_id}")
             # Optionally return the existing contact if no updates were made?
             # Or handle as needed. Returning contact as is for now.
             return contact
+
+        apply_channels(contact, update_dict)
+        for key, value in update_dict.items():
+            setattr(contact, key, value)
 
         # Manually update the updated_at timestamp
         contact.updated_at = datetime.now(UTC).replace(tzinfo=None)

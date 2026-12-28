@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import func # For lower()
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from schedule_core.contact_channels import email_matches
 from schedule_core.db.models import Contact
 from schedule_core.db.dao import ContactQuery
 from schedule_core.db.service import DatabaseService
@@ -35,11 +36,11 @@ class FindContactsStrategy(DatabaseExecutionStrategy[ContactQuery, list[Contact]
             statement = statement.where(func.lower(Contact.name).contains(data.name_contains.lower()))
 
         if data.email_contains:
-            statement = statement.where(func.lower(Contact.email).contains(data.email_contains.lower()))
+            statement = statement.where(email_matches(data.email_contains))
 
         if data.email:
             # Exact match for email (already unique)
-            statement = statement.where(Contact.email == data.email)
+            statement = statement.where(email_matches(data.email, exact=True))
 
         # Add ordering for consistent results, e.g., by name
         statement = statement.order_by(Contact.name)

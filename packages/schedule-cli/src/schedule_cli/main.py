@@ -68,12 +68,11 @@ async def execute(args):
     from schedule_core.contracts import CalendarConfig
     from schedule_core.core.logging_config import setup_logging
     from schedule_core.core.settings import Settings
-    from schedule_core.db.service import DatabaseService
+    from schedule_core.profile import open_profile
     from schedule_core.storage import (
         backup,
         inspect_backup,
         inspect_database,
-        migrate,
         read_config,
         restore,
         write_config,
@@ -133,24 +132,32 @@ async def execute(args):
             if args.log_level:
                 updates["log_level"] = args.log_level
             config = CalendarConfig.model_validate({**config.model_dump(), **updates})
-            if not data.exists():
-                raise ValueError("Initialize the calendar first")
-            write_config(data, config)
+            db = await open_profile(db_path)
+            try:
+                write_config(data, config)
+            finally:
+                await db.close()
         return {"success": True, "config": config.model_dump(), "data_dir": str(data)}
+    if args.command == "doctor" or (
+        args.command == "db"
+        and args.action == "migrations"
+        and args.operation == "upgrade"
+        and not args.apply
+    ):
+        from schedule_cli.diagnostics import offline_report  # noqa: PLC0415 - keep offline imports off startup paths
+
+        return offline_report(db_path, config, preview=args.command == "db")
     if args.command != "init" and not db_path.is_file():
         raise ValueError(f"Calendar is not initialized: {data}")
-    if args.command in {"status", "doctor"}:
-        result = {
+    if args.command == "status":
+        return {
             "success": True,
             "data_dir": str(data),
             "database": str(db_path),
             "timezone": config.default_timezone,
             "config": config.model_dump(),
         }
-        if args.command == "doctor":
-            result.update(inspect_database(db_path))
-            result["success"] = result["integrity"] == "ok"
-        return result
+
     settings = Settings(
         _env_file=None,
         database_url="sqlite+aiosqlite:///" + db_path.as_posix(),
@@ -158,11 +165,9 @@ async def execute(args):
         log_level="ERROR",
     )
     setup_logging(settings)
-    db = DatabaseService.from_settings(settings)
+    db = await open_profile(db_path, create=config if args.command == "init" else None)
     try:
         if args.command == "init":
-            data.mkdir(parents=True, exist_ok=True)
-            await migrate(db)
             if not (data / "config.json").exists():
                 write_config(data, config)
             return {
@@ -171,8 +176,6 @@ async def execute(args):
                 "timezone": config.default_timezone,
             }
         if args.command == "db":
-            if args.action == "migrations" and args.operation == "upgrade" and args.apply:
-                await migrate(db)
             return {"success": True, **inspect_database(db_path)}
         if args.command == "agenda" or (
             args.command in {"events", "tasks", "contacts"}

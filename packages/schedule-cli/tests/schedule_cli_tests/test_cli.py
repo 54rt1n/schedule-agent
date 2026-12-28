@@ -40,8 +40,8 @@ def test_event_flags_for_timed_point_and_all_day(tmp_path):
         "2030-01-07T11:00",
         "--location",
         "Office",
-        "--participant",
-        "alex@example.com",
+        "--participants",
+        '[{"attendee":{"address":"mailto:alex@example.com"}}]',
     )
     uid = event["event_id"]
     assert event["event"]["start_time"] == "2030-01-07T16:00:00+00:00"
@@ -60,7 +60,7 @@ def test_event_flags_for_timed_point_and_all_day(tmp_path):
         "participants",
     )
     assert updated["event"]["location"] is None
-    assert updated["event"]["participant_identifiers"] == []
+    assert updated["event"]["participants"] == []
     assert updated["event"]["title"] == "Planning"
     participants = cli(
         tmp_path,
@@ -68,12 +68,10 @@ def test_event_flags_for_timed_point_and_all_day(tmp_path):
         "participants",
         "set",
         uid,
-        "--participant",
-        "alex@example.com",
-        "--participant",
-        "pat@example.com",
+        "--participants",
+        '[{"attendee":{"address":"mailto:alex@example.com"}},{"attendee":{"address":"mailto:pat@example.com"}}]',
     )
-    assert participants["identifiers"] == ["alex@example.com", "pat@example.com"]
+    assert [p["attendee"]["address"] for p in participants["participants"]] == ["mailto:alex@example.com", "mailto:pat@example.com"]
     conflicts = cli(
         tmp_path,
         "conflicts",
@@ -250,7 +248,7 @@ def test_org_round_trip_and_preview(tmp_path):
         "time_zone": "America/Chicago",
         "notes": "Bring notes -- and questions",
         "rrule": "FREQ=WEEKLY;COUNT=3",
-        "participant_identifiers": ["alex@example.com"],
+        "participants": [{"attendee":{"address":"mailto:alex@example.com"}}],
     }
     original = cli(a, "events", "create", "--data", json.dumps(event))
     export = tmp_path / "calendar.org"

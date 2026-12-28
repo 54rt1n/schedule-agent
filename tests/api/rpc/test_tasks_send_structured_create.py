@@ -128,7 +128,7 @@ async def test_rpc_tasks_send_structured_create_conflict(
     result_payload = response_data["result"]
     assert result_payload["id"] == task_id
     assert result_payload["status"]["state"] == TaskState.INPUT_REQUIRED.value
-    assert "Could not create event due to scheduling conflicts" in result_payload["status"]["message"]["parts"][0]["text"]
+    assert "Scheduling conflict. Please modify your request or cancel." in result_payload["status"]["message"]["parts"][0]["text"]
 
     assert len(result_payload["artifacts"]) == 1
     conflict_artifact = result_payload["artifacts"][0]
@@ -183,8 +183,8 @@ def test_rpc_tasks_send_structured_create_validation_error(
     error_payload = response_data["error"]
     assert error_payload["code"] == -32602 # INVALID_PARAMS (was expecting -32603 incorrectly)
     # Check for the specific message from the handler's A2AInvalidParamsError
-    assert "Could not determine create action from structured data provided." in error_payload["message"]
-    # Data field might contain details, let's not assert its absence/presence for now
+    assert "Invalid data provided for event creation." in error_payload["message"]
+    assert error_payload.get('data') is None
 
     # Verify request ID is echoed
     assert response_data["id"] == rpc_send_payload["id"] 

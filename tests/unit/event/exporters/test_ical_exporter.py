@@ -27,7 +27,7 @@ class TestICalExporter:
     def test_export_single_event_no_tz(self, exporter, date_utils):
         """Test exporting a single simple event with UTC times."""
         event = Event(
-            id="evt_1",
+            uid="evt_1@example.org",
             title="Simple Event",
             start_time=datetime(2024, 1, 1, 10, 0, 0, tzinfo=UTC),
             end_time=datetime(2024, 1, 1, 11, 0, 0, tzinfo=UTC),
@@ -57,7 +57,7 @@ class TestICalExporter:
             2024, 1, 1, 10, 0, 0, tzinfo=UTC
         )
         assert exported_event.get("dtend").dt == datetime(2024, 1, 1, 11, 0, 0, tzinfo=UTC)
-        assert exported_event.get("uid") == "evt_1@scheduling-agent"
+        assert exported_event.get("uid") == "evt_1@example.org"
         assert exported_event.get("description") == "Some notes"
         assert exported_event.get("location") == "Office"
         assert "attendee" not in exported_event

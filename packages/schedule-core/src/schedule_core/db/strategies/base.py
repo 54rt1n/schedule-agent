@@ -5,17 +5,22 @@
 
 import abc
 import logging
-from typing import Any, TypeVar, Generic
+from typing import TypeVar, Generic
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from schedule_core.core.exceptions import DatabaseError, TaskNotFoundError, ConflictError, CoreLogicError
+from schedule_core.core.exceptions import (
+    DatabaseError,
+    TaskNotFoundError,
+    ConflictError,
+)
 from schedule_core.db.service import DatabaseService
 
 logger = logging.getLogger(__name__)
 
 InputType = TypeVar("InputType")
 ReturnType = TypeVar("ReturnType")
+
 
 class DatabaseExecutionStrategy(abc.ABC, Generic[InputType, ReturnType]):
     """
@@ -27,6 +32,8 @@ class DatabaseExecutionStrategy(abc.ABC, Generic[InputType, ReturnType]):
     Subclasses must implement the _run method with the specific database logic
     and may implement _rollback for custom error handling.
     """
+
+    writer = False
 
     def __init__(self, db_service: DatabaseService):
         """Initialize the strategy with the database service."""
@@ -53,7 +60,6 @@ class DatabaseExecutionStrategy(abc.ABC, Generic[InputType, ReturnType]):
         """
         pass
 
-    @abc.abstractmethod
     async def _failure(self, session: AsyncSession, exception: Exception) -> None:
         """
         Execute custom failure logic. Called when an exception occurs in _run or commit.
@@ -81,36 +87,28 @@ class DatabaseExecutionStrategy(abc.ABC, Generic[InputType, ReturnType]):
         strategy_name = self.__class__.__name__
         session: AsyncSession | None = None
         try:
-            async with self.db_service.get_session() as session:
-                logger.debug(f"Executing strategy: {strategy_name} with data: {data}")
+            async with self.db_service.get_session(writer=self.writer) as session:
+                logger.debug(f"Executing strategy: {strategy_name}")
                 result = await self._run(session=session, data=data)
                 await session.commit()
                 logger.debug(f"Strategy {strategy_name} committed successfully.")
                 return result
-        except TaskNotFoundError as e: # Catch specific known application errors
-            logger.warning(
-                f"Application error in strategy {strategy_name}: {e}"
-            )
+        except TaskNotFoundError as e:  # Catch specific known application errors
+            logger.warning(f"Application error in strategy {strategy_name}: {e}")
             raise e
 
-        except ConflictError as ce:
-             logger.warning(
-                 f"ConflictError in strategy {strategy_name}: {ce}"
-             )
-             raise ce
+        except (ConflictError, ValueError):
+            raise
 
         except Exception as e:
-            logger.error(
-                f"Error executing strategy {strategy_name}: {e}. Initiating rollback.",
-                exc_info=True,
-            )
+            logger.error(f"Error executing strategy {strategy_name}: {type(e).__name__}")
             if session is not None:
                 try:
                     await self._failure(session=session, exception=e)
                     logger.info(f"Custom _failure for {strategy_name} completed.")
                 except Exception as failure_ex:
-                    logger.exception(f"Error during custom _failure for {strategy_name}: {failure_ex}")
+                    logger.exception(
+                        f"Error during custom _failure for {strategy_name}: {failure_ex}"
+                    )
 
-            raise DatabaseError(
-                f"Strategy {strategy_name} failed due to unexpected error: {e}"
-            ) from e
+            raise DatabaseError(f"Strategy {strategy_name} failed due to unexpected error") from e

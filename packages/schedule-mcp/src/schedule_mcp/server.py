@@ -9,11 +9,12 @@ from contextlib import asynccontextmanager
 from mcp.server import MCPServer
 from schedule_core.core.logging_config import get_logger
 from schedule_core.core.settings import Settings
-from schedule_core.db.service import DatabaseService
+from schedule_core.profile import open_store
 
 from schedule_mcp.handlers import register_handlers
 
 logger = get_logger(__name__)
+
 
 async def setup_mcp_server(settings: Settings) -> MCPServer:
     """
@@ -21,44 +22,19 @@ async def setup_mcp_server(settings: Settings) -> MCPServer:
     Services are created per-request/tool-call in handlers using the shared session factory.
     """
     try:
-        logger.info("Setting up MCP Server instance with lifespan...")
-        db_service = DatabaseService.from_settings(settings)
+        db_service = await open_store(settings)
+    except Exception:
+        logger.exception("Cannot open Schedule MCP profile")
+        sys.exit(1)
 
-        await db_service.initialize()
+    @asynccontextmanager
+    async def mcp_lifespan(_app: MCPServer):
+        try:
+            yield
+        finally:
+            await db_service.close()
 
-        @asynccontextmanager
-        async def mcp_lifespan(app: MCPServer):
-            """
-            ASGI Lifespan: Manages DB engine and session factory via module state.
-            """
-            logger.info("MCP Lifespan: Startup phase starting...")
-            try:
-                # 1. Create and store DB Engine
-                logger.info("Lifespan: Initializing database engine...")
-
-                # 2. Initialize DB Tables
-                logger.info("Lifespan: Initializing database tables...")
-                await db_service.initialize()
-                logger.info("Lifespan: Database initialized.")
-
-                yield
-
-            finally:
-                # Clean up engine on shutdown
-                logger.info("MCP Lifespan: Shutdown phase starting...")
-
-                if db_service:
-                    logger.info("Lifespan: Attempting to dispose database service...")
-                    try:
-                        await db_service.close()
-                        logger.info("Lifespan: Database service disposed successfully.")
-                    except Exception as e:
-                        logger.exception(f"Lifespan: Error during database service disposal: {e}")
-                else:
-                    logger.warning("Lifespan: No database service found in shared state to dispose.")
-                logger.info("MCP Lifespan: Shutdown complete.")
-
-        # Lifespan manages engine/factory startup/shutdown and DB init
+    try:
         mcp = MCPServer("SchedulingAgentMCP", lifespan=mcp_lifespan)
         logger.info("MCPServer server instance created.")
 
@@ -71,6 +47,7 @@ async def setup_mcp_server(settings: Settings) -> MCPServer:
         logger.info("MCP Server setup complete.")
         return mcp
 
-    except Exception as e:
-        logger.exception(f"Failed to set up MCP server instance: {e}")
+    except Exception:
+        await db_service.close()
+        logger.exception("Failed to register Schedule MCP tools")
         sys.exit(1)

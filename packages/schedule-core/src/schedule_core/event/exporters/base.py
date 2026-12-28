@@ -11,6 +11,10 @@ from schedule_core.db.models import Event
 class CalendarExporter(Protocol):
     """Defines the interface for calendar export formats."""
 
+    def get_mime_type(self) -> str:
+        """Media type of the exported file artifact."""
+        ...
+
     def export(self, events: list[Event], **kwargs: Any) -> str:
         """Exports a list of events to a specific calendar format string.
 

@@ -6,6 +6,7 @@
 from fastapi import APIRouter, Depends
 from pydantic import ValidationError
 
+from schedule_a2a.command.event_artifacts import reject_links
 from schedule_a2a.command import (
     handle_nlp_request,
     handle_structured_create,
@@ -102,6 +103,10 @@ async def handle_tasks_send(
     """Handles the 'tasks/send' JSON-RPC method. Routes based on message part type and wrapped intent."""
     task_id = params.id
     message = params.message
+    # Task history is persisted before dispatch, even for failed requests.
+    for part in message.parts:
+        if part.type == "data":
+            reject_links(part.data)
 
     # --- Ensure Task Exists or Create It --- #
     try:
@@ -169,8 +174,7 @@ async def handle_tasks_send(
             elif intent == "update_event":
                 return await handle_structured_update(
                     task_id=task_id, payload=payload,
-                    task_manager=task_manager, db_service=db_service,
-                    conflict_resolver=conflict_resolver, date_utils=date_utils
+                    task_manager=task_manager, db_service=db_service
                 )
             elif intent == "export_calendar":
                 return await handle_structured_export(
@@ -204,15 +208,14 @@ async def handle_tasks_send(
                 logger.warning(f"Received unsupported intent '{intent}' in structured data for task {task_id}")
                 raise A2AInvalidParamsError(f"Unsupported intent '{intent}' provided in structured data payload.")
 
-        except ValidationError as e:
-            logger.warning(f"Failed to parse structured data payload wrapper for task {task_id}: {e.errors()}")
-            raise A2AInvalidParamsError("Invalid format for structured data payload. Expected {'intent': ..., 'payload': ...}.", data=e.errors()) from e
+        except ValidationError:
+            raise A2AInvalidParamsError("Invalid format for structured data payload. Expected intent and payload.") from None
         except BaseA2AError as e:
             raise e
         except Exception as e:
             # Catch-all for unexpected errors during data parsing/routing
-            logger.exception(f"Unexpected error processing structured data for task {task_id}: {e}", exc_info=True)
-            raise A2AInternalError("Internal error processing structured data.") from e
+            logger.error(f"Structured command failed: {type(e).__name__}")
+            raise A2AInternalError("Internal error processing structured data.") from None
 
     else:
         # Handle other part types if necessary, or raise error
@@ -306,13 +309,8 @@ async def handle_rpc_request(
 
     # Handle known core errors, translate to A2A errors before raising
     except ValidationError as validation_error:
-        logger.warning(
-            f"Caught Pydantic ValidationError within route: {validation_error}",
-            errors=validation_error.errors(),
-        )
         a2a_error = A2AInvalidParamsError(
-            message=f"Invalid parameters for method execution: {validation_error.title}",
-            data=validation_error.errors()
+            message=f"Invalid parameters for method execution: {validation_error.title}"
         )
         exception_caught = a2a_error
         raise a2a_error
@@ -335,7 +333,7 @@ async def handle_rpc_request(
     except ConflictError as core_error:
         error_data = {
             "details": "Scheduling conflict detected.",
-            "conflicts": [c["event"].model_dump(mode="json") for c in core_error.data if c.get("event")]
+            "conflicts": [c["event"].model_dump(mode="json", include={"id", "start_time", "end_time"}) for c in core_error.data if c.get("event")]
         }
         a2a_error = A2AInvalidParamsError(
             message=core_error.message,

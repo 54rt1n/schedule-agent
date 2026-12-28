@@ -2,25 +2,21 @@
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
 from collections.abc import AsyncGenerator
-from asyncstdlib import anext # Import anext
+
 import pytest_asyncio
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
-from sqlmodel import Field, SQLModel, select
+from sqlmodel import select
 
 from schedule_core.core.logging_config import get_logger
 from schedule_core.core.settings import Settings
 from schedule_core.db.service import DatabaseService
+from schedule_core.db.models.contact import Contact
 
 logger = get_logger(__name__)
 
-# --- Test Model Definition ---
-class DbTestItem(SQLModel, table=True):
-    id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(index=True)
-    value: float | None = None
-
+# Use a real table: declaring a SQLModel here changes every profile created after collection.
 # --- Fixtures ---
 
 @pytest_asyncio.fixture
@@ -51,8 +47,9 @@ def test_from_settings_initialization(mock_db_settings):
     assert service is not None
     assert isinstance(service.engine, AsyncEngine)
     assert isinstance(service.session_factory, sessionmaker)
-    # Check if echo flag was set based on log_level
-    assert service.engine.echo is True # Because log_level was DEBUG
+    # Debug logging must not leak bound values or result rows.
+    assert service.engine.echo is False
+    assert service.engine.sync_engine.hide_parameters is True
     assert str(service.engine.url) == mock_db_settings.database_url
 
 
@@ -65,9 +62,9 @@ async def test_initialize_creates_tables(db_service: DatabaseService):
     async with db_service.engine.connect() as connection:
         # Reflect table names
         result = await connection.run_sync(
-            lambda sync_conn: sync_conn.dialect.has_table(sync_conn, DbTestItem.__tablename__)
+            lambda sync_conn: sync_conn.dialect.has_table(sync_conn, "contact")
         )
-        # Assert: Check if the 'dbtestitem' table exists (SQLAlchemy uses lowercase)
+
         assert result is True
 
 
@@ -86,10 +83,9 @@ async def test_get_session_context_manager(db_service: DatabaseService):
 @pytest.mark.asyncio
 async def test_session_operations(db_service: DatabaseService):
     """Test basic database operations (add, commit, select) using the service session."""
-    # Arrange: Create a test item using the renamed model
     item_name = "Test Item 1"
-    item_value = 123.45
-    test_item = DbTestItem(name=item_name, value=item_value)
+    item_value = "Test notes"
+    test_item = Contact(name=item_name, notes=item_value)
 
     # Act: Get service instance and add/commit
     async with db_service.get_session() as session:
@@ -101,23 +97,18 @@ async def test_session_operations(db_service: DatabaseService):
     assert test_item.id is not None
     retrieved_item = None
     async with db_service.get_session() as session:
-        # Use renamed model in select
-        statement = select(DbTestItem).where(DbTestItem.id == test_item.id)
-        # Use session.execute and fetch results
-        result = await session.execute(statement)
-        retrieved_item = result.scalars().one_or_none()
+        retrieved_item = await session.get(Contact, test_item.id)
 
     assert retrieved_item is not None
     assert retrieved_item.id == test_item.id
     assert retrieved_item.name == item_name
-    assert retrieved_item.value == item_value
+    assert retrieved_item.notes == item_value
 
 
 @pytest.mark.asyncio
 async def test_session_rollback_on_error(db_service: DatabaseService):
     """Test that the session automatically rolls back on exception within the context."""
-    # Arrange: Add an initial item successfully using renamed model
-    initial_item = DbTestItem(name="Initial", value=1.0)
+    initial_item = Contact(name="Initial")
     async with db_service.get_session() as session:
         session.add(initial_item)
         await session.commit()
@@ -127,9 +118,9 @@ async def test_session_rollback_on_error(db_service: DatabaseService):
     error_raised = False
     try:
         async with db_service.get_session() as session:
-            # Use renamed model
-            item_to_fail = DbTestItem(name="Will Fail", value=2.0)
+            item_to_fail = Contact(name="Will Fail")
             session.add(item_to_fail)
+            await session.flush()
             # Simulate an error before commit
             raise ValueError("Simulated operation failure")
             # await session.commit() # This line won't be reached
@@ -142,19 +133,14 @@ async def test_session_rollback_on_error(db_service: DatabaseService):
 
     # Verify the second item was NOT committed due to rollback
     async with db_service.get_session() as session:
-        # Use renamed model
-        statement_fail = select(DbTestItem).where(DbTestItem.name == "Will Fail")
+        statement_fail = select(Contact).where(Contact.name == "Will Fail")
         # Use session.execute and fetch results
         result_fail = await session.execute(statement_fail)
         failed_item = result_fail.scalars().one_or_none()
         assert failed_item is None
 
         # Verify the initial item still exists
-        # Use renamed model
-        statement_initial = select(DbTestItem).where(DbTestItem.id == initial_id)
-        # Use session.execute and fetch results
-        result_initial = await session.execute(statement_initial)
-        retrieved_initial = result_initial.scalars().one_or_none()
+        retrieved_initial = await session.get(Contact, initial_id)
         assert retrieved_initial is not None
         assert retrieved_initial.name == "Initial"
 

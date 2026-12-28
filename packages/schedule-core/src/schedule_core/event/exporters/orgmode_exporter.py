@@ -20,6 +20,9 @@ class OrgModeExporter(CalendarExporter):
     def __init__(self, date_utils: DateUtils = None):
         self.date_utils = date_utils or DateUtils()
 
+    def get_mime_type(self) -> str:
+        return "text/plain"
+
     def export(self, events: list[DbEvent], **kwargs: Any) -> str:
         """Exports a list of events to an Org mode formatted string.
 
@@ -69,9 +72,12 @@ class OrgModeExporter(CalendarExporter):
                 if event.time_zone:
                     entry += f"  :TIMEZONE: {event.time_zone}\n"
                 # Add participants to properties if they exist
-                if hasattr(event, "participants") and event.participants:
-                    participant_str = ", ".join([p.identifier for p in event.participants])
-                    entry += f"  :PARTICIPANTS: {participant_str}\n"
+                import json
+                guests = [p.attendee for p in event.participants if p.attendee]
+                if guests:
+                    entry += f"  :GUESTS_JSON: {json.dumps(guests)}\n"
+                if event.organizer:
+                    entry += f"  :ORGANIZER_JSON: {json.dumps(event.organizer)}\n"
                 if event.rrule:
                     entry += f"  :RRULE: {event.rrule}\n"
                 entry += "  :END:\n"

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 import pytest
-from typing import Dict, Any
+from schedule_core.calendar_service import create_event
 
 from schedule_core.core.logging_config import get_logger
 from schedule_core.db.models import Event
@@ -77,9 +77,10 @@ async def test_get_events_in_range_simple(
         EventCreate(title="Evt7", start_time=evt7_start.replace(tzinfo=None), end_time=evt7_end.replace(tzinfo=None), time_zone="UTC"),
     ]
     # Create events using the helper and real db_service
-    for data_obj in events_data:
-        # Convert EventCreate to dict before passing to helper
-        await create_test_event_for_query(db_service, data_obj.model_dump(), date_utils)
+    async with db_service.get_session(writer=True) as session:
+        for data_obj in events_data:
+            await create_event(session, data_obj, allow_overlap=True)
+        await session.commit()
 
     range_start = datetime(2024, 8, 15, 0, 0, 0)
     range_end = datetime(2024, 8, 21, 0, 0, 0)

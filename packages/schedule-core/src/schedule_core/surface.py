@@ -7,6 +7,7 @@ from uuid import UUID
 from schedule_core.agenda_contracts import ItemOccurrence
 from schedule_core.contracts import (
     CalendarConfig,
+    ContactCreateRequest,
     Contract,
     EventCreateRequest,
     EventDetail,
@@ -76,11 +77,14 @@ class StorageResult(Contract):
     destination: str | None = None
 
 
+from schedule_core.participation import Participation
+
+
 class ParticipantsResult(Contract):
     success: Literal[True] = True
     schema_version: Literal[1] = 1
     event_id: UUID
-    identifiers: list[str]
+    participants: tuple[Participation, ...]
 
 
 class CalendarDetail(Contract):
@@ -162,12 +166,8 @@ class PathRequest(Contract):
     apply: bool = False
 
 
-class ContactImportRow(Contract):
+class ContactImportRow(ContactCreateRequest):
     id: UUID | None = None
-    name: str
-    email: str | None = None
-    phone: str | None = None
-    notes: str | None = None
 
 
 class ContactInterchangeResult(Contract):

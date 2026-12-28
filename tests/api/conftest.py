@@ -21,16 +21,15 @@ logger = get_logger(__name__)
 TEST_API_KEY_VALID = "test_api_key_good"
 TEST_API_KEY_INVALID = "test_api_key_bad"
 
-@pytest.fixture(scope="session")
-def settings() -> Settings:
+@pytest.fixture
+def settings(tmp_path) -> Settings:
     """
     Provides test-specific application settings.
-    Crucially uses an in-memory SQLite DB and defines test API keys.
-    Session-scoped as settings are generally static for a test run.
+    Use a separate file-backed profile per app and define test API keys.
     """
     logger.info("Creating test settings...")
     test_settings = Settings(_env_file=None)
-    test_settings.database_url = "sqlite+aiosqlite:///:memory:?cache=shared"
+    test_settings.database_url = f"sqlite+aiosqlite:///{tmp_path / 'schedule-agent.db'}"
     test_settings.api_keys = [TEST_API_KEY_VALID]
     test_settings.log_level = "WARNING"
     test_settings.llm_base_url = "http://mock-llm.test/v1"

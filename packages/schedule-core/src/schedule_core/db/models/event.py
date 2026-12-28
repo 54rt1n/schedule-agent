@@ -4,7 +4,7 @@
 """Models for the Event."""
 
 from datetime import UTC, datetime
-from sqlalchemy import Column, DateTime
+from sqlalchemy import JSON, Column, DateTime
 from sqlmodel import Field, Relationship, SQLModel
 import uuid
 
@@ -13,6 +13,7 @@ NaiveDateTime = Column(DateTime)
 
 class EventBase(SQLModel):
     """Base model for event data (shared properties)."""
+
     title: str = Field(index=True)
     start_time: datetime = Field(sa_column=Column(DateTime, index=True, nullable=False))
     end_time: datetime = Field(sa_column=Column(DateTime, index=True, nullable=False))
@@ -28,7 +29,14 @@ class EventBase(SQLModel):
 
 class Event(EventBase, table=True):
     """Database model for Events."""
+
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True, index=True)
+    uid: str = Field(default_factory=lambda: str(uuid.uuid4()), unique=True, index=True)
+    sequence: int = 0
+    dtstamp: datetime = Field(
+        default_factory=lambda: datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    )
+    organizer: dict | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC).replace(tzinfo=None),
         sa_column=Column(DateTime, nullable=False),
@@ -44,7 +52,11 @@ class Event(EventBase, table=True):
 
     # Relationships (define with Relationship helper)
     participants: list["Participant"] = Relationship(
-        back_populates="event", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+        back_populates="event",
+        sa_relationship_kwargs={
+            "cascade": "all, delete-orphan",
+            "order_by": "Participant.position",
+        },
     )
     excluded_dates: list["ExcludedDate"] = Relationship(
         back_populates="event", sa_relationship_kwargs={"cascade": "all, delete-orphan"}
@@ -55,16 +67,20 @@ class Event(EventBase, table=True):
 
 
 class Participant(SQLModel, table=True):
-    """Placeholder for Participant model."""
+    """Ordered event membership. Contact association is private, attendee is a snapshot."""
+
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
     event_id: uuid.UUID = Field(foreign_key="event.id", index=True, nullable=False)
-    identifier: str = Field(nullable=False)
+    position: int
+    contact_id: uuid.UUID | None = Field(default=None, foreign_key="contact.id", index=True)
+    attendee: dict | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
 
     event: Event = Relationship(back_populates="participants")
 
 
 class ExcludedDate(SQLModel, table=True):
     """Placeholder for ExcludedDate model."""
+
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
     event_id: uuid.UUID = Field(foreign_key="event.id", index=True, nullable=False)
     excluded_date: datetime = Field(sa_column=Column(DateTime, nullable=False))
@@ -74,6 +90,7 @@ class ExcludedDate(SQLModel, table=True):
 
 class ModifiedInstance(SQLModel, table=True):
     """Placeholder for ModifiedInstance model."""
+
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
     event_id: uuid.UUID = Field(foreign_key="event.id", index=True, nullable=False)
     original_date: datetime = Field(sa_column=Column(DateTime, nullable=False))

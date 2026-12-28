@@ -1,23 +1,61 @@
-# packages/schedule-a2a/src/schedule_a2a/command/structured_export.py
 # Copyright (C) 2025 Martin Bukowski
 
-"""Handles the export_calendar intent."""
+"""Return a bounded, timed-event-only Core export as an RPC file artifact."""
 
 import base64
+from datetime import timedelta
 from typing import Any
 
-from schedule_a2a.dto import Artifact, FileContent, Task, Part, Message
-from schedule_a2a.exceptions import InvalidParamsError, InternalError
+from schedule_a2a.dto import Artifact, FileContent, Message, Part, Task
+from schedule_a2a.exceptions import InternalError, InvalidParamsError
 from schedule_a2a.task_manager import SchedulingTaskManager
-from schedule_core.core.exceptions import ExporterError
+from schedule_core.contracts import Contract
+from schedule_core.core.exceptions import InvalidInputError
 from schedule_core.core.logging_config import get_logger
 from schedule_core.db.service import DatabaseService
-from schedule_core.db.dao import TimeRange
 from schedule_core.event.date_utils import DateUtils
 from schedule_core.event.exporters.base import CalendarExporter
-from schedule_core.db.strategies.get_events_in_range import GetEventsInRangeStrategy
+from schedule_core.exporting import ExportRequest, export_calendar
 
 logger = get_logger(__name__)
+
+
+class DateRange(Contract):
+    start_date: str | None = None
+    end_date: str | None = None
+
+
+class ExportPayload(DateRange):
+    format: str = "ics"
+    date_info: DateRange | None = None
+    calendar: str | None = None
+
+    def request(self, date_utils: DateUtils) -> ExportRequest:
+        kind = self.format.lower()
+        if kind not in ("ics", "org"):
+            raise InvalidParamsError(f"Unsupported export format requested: {kind}")
+        if self.calendar is not None and not self.calendar.strip():
+            raise ValueError("Empty calendar")
+        if "date_info" in self.model_fields_set and (
+            self.date_info is None or {"start_date", "end_date"} & self.model_fields_set
+        ):
+            raise ValueError("Expected a single date range")
+        dates = self.date_info or self
+        for value in (dates.start_date, dates.end_date):
+            if value is not None and not value.strip():
+                raise ValueError("Empty date")
+        start, last = date_utils.parse_nlp_date_range(
+            dates.start_date, dates.end_date, reject_reversed=True
+        )
+        # RPC dates include the final UTC day; Core uses a half-open interval.
+        return ExportRequest(
+            format=kind,
+            mode="occurrences",
+            calendar=self.calendar,
+            start=start,
+            end=last + timedelta.resolution,
+        )
+
 
 async def handle_structured_export(
     task_id: str,
@@ -27,73 +65,27 @@ async def handle_structured_export(
     exporters: dict[str, CalendarExporter],
     date_utils: DateUtils,
 ) -> Task:
-    """Handles structured calendar exports based on the unwrapped payload (dict)."""
-    logger.info(f"Handling export_calendar intent for task {task_id}")
     try:
-        # 2. Parse format and date range from payload
-        export_format = payload.get("format", "ics").lower()
-        
-        # Get the nested date_info dictionary, default to empty dict if not found
-        date_info_payload = payload.get("date_info", {})
-        if not isinstance(date_info_payload, dict):
-            raise InvalidParamsError("Invalid structure for date_info in payload.")
+        request = ExportPayload.model_validate(payload).request(date_utils)
+    except (InvalidInputError, ValueError, OverflowError):
+        raise InvalidParamsError("Invalid calendar export selection or date range.") from None
 
-        # Extract dates from the nested dictionary
-        start_date_str = date_info_payload.get("start_date") 
-        end_date_str = date_info_payload.get("end_date")
-
-        # Let DateUtils handle parsing, defaults, and errors
-        range_start_utc, range_end_utc = date_utils.parse_nlp_date_range(
-            start_date_str=start_date_str,
-            end_date_str=end_date_str
+    try:
+        async with db_service.get_session() as session:
+            result = await export_calendar(session, request, include_items=False)
+        name = f"calendar.{request.format}"
+        file = FileContent(
+            name=name,
+            mimeType=exporters[request.format].get_mime_type(),
+            bytes=base64.b64encode(result.content.encode()).decode("ascii"),
         )
+        artifact = Artifact(name=name, parts=[Part(type="file", file=file)])
+    except Exception as error:
+        # Storage and rendering failures are not bad date inputs. Never publish a partial file.
+        logger.error(f"Calendar export failed: {type(error).__name__}")
+        raise InternalError(message="Calendar export failed.") from None
 
-        logger.info(
-            "Determined export date range (UTC)",
-            task_id=task_id,
-            start=range_start_utc,
-            end=range_end_utc,
-        )
-
-        # 3. Get the correct exporter
-        exporter = exporters.get(export_format)
-        if not exporter:
-            raise InvalidParamsError(f"Unsupported export format requested: {export_format}")
-
-        # 4. Query events from DB using the strategy
-        get_events_strategy = GetEventsInRangeStrategy(
-            db_service=db_service, date_utils=date_utils
-        )
-        time_range = TimeRange(start_time=range_start_utc, end_time=range_end_utc)
-        events_to_export = await get_events_strategy.execute(data=time_range)
-
-        # 5. Export events
-        exported_data = exporter.export(events_to_export)
-        mime_type = exporter.get_mime_type()
-        file_name = f"calendar.{export_format}"
-
-        # 6. Base64 encode the result
-        encoded_bytes = base64.b64encode(exported_data.encode("utf-8")).decode("utf-8")
-
-        # 7. Create Artifact
-        file_content = FileContent(name=file_name, mimeType=mime_type, bytes=encoded_bytes)
-        artifact = Artifact(name=file_name, parts=[Part(type="file", file=file_content)])
-
-        # 8. Complete task
-        result_message = f"Calendar exported successfully as {file_name}."
-        agent_message = Message(role="agent", parts=[Part(type="text", text=result_message)])
-        final_task = await task_manager.complete_task(task_id, agent_message, artifact)
-        logger.info("Export task completed successfully", task_id=task_id)
-        return final_task
-
-    except ExporterError as error:
-        raise InternalError(message=error.message, data=error.data) from error
-    except InvalidParamsError as ipe:
-        logger.warning(f"InvalidParamsError during export: {ipe.message}", task_id=task_id)
-        raise
-    except ValueError as ve: # Catch potential errors from date parsing
-        logger.warning(f"ValueError during export processing (likely date parsing): {ve}", task_id=task_id)
-        raise InvalidParamsError(f"Invalid date format provided for export: {ve}") from ve
-    except Exception as e:
-        logger.exception(f"Unexpected error processing structured export for task {task_id}: {e}")
-        raise InternalError(message=f"An unexpected error occurred during export: {e}") from e
+    message = Message(
+        role="agent", parts=[Part(type="text", text=f"Calendar exported successfully as {name}.")]
+    )
+    return await task_manager.complete_task(task_id, message, artifact)

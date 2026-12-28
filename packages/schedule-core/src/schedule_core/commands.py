@@ -3,9 +3,13 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from schedule_core import calendar_service as service
 from schedule_core import resource_contracts as resources_dto
 from schedule_core import resources
+from schedule_core.participation import Participation
 from schedule_core.contracts import (
     ContactCreateRequest,
     ContactPatchRequest,
@@ -30,7 +34,7 @@ class ContactUpdateRequest(ContactGetRequest):
 
 
 class ParticipantsRequest(ContactGetRequest):
-    identifiers: list[str]
+    participants: tuple[Participation, ...]
 
 
 @dataclass(frozen=True)
@@ -55,14 +59,21 @@ COMMANDS = {
 }
 
 
+async def reserve_writer(session: AsyncSession) -> None:
+    """Serialize SQLite read/validate/write units before their first SELECT."""
+    if session.get_bind().dialect.name == "sqlite":
+        await session.execute(text("BEGIN IMMEDIATE"))
+
+
 async def dispatch(db, name, values, *, timezone="UTC"):
     command = COMMANDS[name]
     request = command.request.model_validate(values)
-    async with db.get_session() as session:
+    writer = name.split(".")[-1] not in {"get", "list", "query"}
+    async with db.get_session(writer=writer) as session:
         result = command.response.model_validate(
             await execute(session, name, request, timezone=timezone)
         )
-        if name.split(".")[-1] not in {"get", "list", "query"}:
+        if writer:
             await session.commit()
     return result
 
@@ -91,6 +102,7 @@ async def execute(session, name, r, *, timezone="UTC"):
         return ContactResult(contact_id=c.id, contact=c)
     if name == "contacts.delete":
         c = await service.contact_get(session, r.id)
+        await service.require_unlinked(session, r.id)
         await session.delete(c)
         return ContactResult(contact_id=r.id)
     raise ValueError(f"Unknown command: {name}")

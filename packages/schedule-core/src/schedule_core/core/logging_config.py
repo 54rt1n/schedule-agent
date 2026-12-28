@@ -104,6 +104,8 @@ def setup_logging(settings: Settings):
     sa_engine_logger.propagate = False
     sa_engine_logger.addHandler(logging.NullHandler())
     logging.getLogger("sqlalchemy.pool").setLevel(logging.WARNING)
+    # The driver logs bound values independently of SQLAlchemy's hide_parameters.
+    logging.getLogger("aiosqlite").setLevel(logging.WARNING)
     logging.getLogger("mcp.server.lowlevel.server").setLevel(logging.WARNING)
 
     logger = structlog.get_logger("sa")

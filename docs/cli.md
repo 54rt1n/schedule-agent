@@ -20,7 +20,7 @@ profile or changes its `profile show` output contract.
 ## Typed requests and results
 
 `schedule_core.resource_contracts` defines event variants, tasks and schedule queries;
-`schedule_core.contracts` supplies contact and legacy timed persistence DTOs;
+`schedule_core.contracts` supplies contact and timed event contracts;
 `schedule_core.commands` is their shared execution registry. CLI and twelve MCP tools
 use these contracts, and MCP schemas are generated from the request models.
 Unknown fields are rejected. Patch omission means unchanged; explicit null clears
@@ -70,13 +70,19 @@ schedule --profile default events delete EVENT-ID --scope future \
 schedule --profile default events exceptions list EVENT-ID
 schedule --profile default events exceptions restore EVENT-ID --occurrence TIME
 schedule --profile default events participants set EVENT-ID \
-  --participant alex@example.com
+  --participants '[{"attendee":{"address":"mailto:alex@example.com","partstat":"ACCEPTED"}}]'
+schedule --profile default events update EVENT-ID \
+  --organizer '{"address":"mailto:host@example.com","cn":"Host"}'
 ```
 
 Events accept `--title`, `--kind` (create), `--start`, `--end`, `--timezone`,
 `--calendar`, `--location`, `--notes`, `--description`, `--rrule`, `--repeat`, and
-repeatable `--participant`. Fields must apply to the event type: descriptions and
-participants belong to timed events; Org repeaters belong to non-timed events.
+`--participants` (one JSON array) and `--organizer` (one JSON object or `null`).
+The array replaces the whole roster. Omit it to keep existing entries. Each entry
+needs a private `contact_id` from this profile, a public `attendee`, or both.
+Addresses are explicit `mailto:` snapshots, not contact lookups. See
+[contact policy](contact-model.md) for unlinking. No invitations are sent.
+Descriptions, rosters and organizers belong to timed events; Org repeaters belong to non-timed events.
 On update, start/end flags apply to the stored event type. Tasks accept `--title`,
 `--scheduled` (alias `--start`), `--deadline`, `--timezone`, `--calendar`,
 `--location`, `--notes`, `--repeat`, and `--state`. Contacts accept `--name`,
@@ -154,8 +160,8 @@ and a timed event replaces its representation while retaining its identity.
 Supported Org forms include timed body/heading timestamps, overnight ranges ending
 at 24:00, multi-day ranges, date-only entries, start-only appointments, scheduled
 and deadline tasks, simple event repeaters, completion-based task repeaters, annual
-birthdays and `org-anniversary` diary entries. Calendar/zone properties, participant
-identifiers, location, notes, IDs and recurrence exceptions survive generated Org
+birthdays and `org-anniversary` diary entries. Calendar/zone properties, public guests
+and organizer (`GUESTS_JSON`, `ORGANIZER_JSON`), location, notes, event IDs and recurrence exceptions survive generated Org
 interchange. General Emacs Lisp diary expressions and arbitrary document editing
 are outside this calendar format; unsupported date-shaped syntax is reported.
 Org date-only ranges include their last day; import/export converts that boundary
@@ -235,14 +241,15 @@ schedule --profile default config set --timezone America/Chicago
 schedule --profile default doctor
 schedule --profile default db migrations status
 schedule --profile default backup create /path/to/new-backup-directory
-schedule --profile default db migrations upgrade --apply
+
 schedule --profile default backup inspect /path/to/backup-directory
 schedule --profile default backup restore /path/to/backup-directory       # preview
 schedule --profile default backup restore /path/to/backup-directory --apply
 ```
 
-Version 1 adds item/source/calendar tables without rewriting existing event/contact
-rows. `init` initializes the schema; existing installations use explicit upgrade.
+`init` creates a fresh current profile (SQLite schema 3). Existing profiles must
+already match the current schema. No in-place upgrade is provided. Use `doctor`
+to inspect an incompatible profile without opening it for writes.
 Backup uses SQLite's online backup API and stores configuration plus a manifest in
 a new directory. Restore validates integrity and supported schema first. Core
 SQLite is canonical; exports and agenda results are derived views. CLI processes

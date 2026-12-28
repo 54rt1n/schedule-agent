@@ -14,9 +14,9 @@ TOOL_DESCRIPTIONS = {
         "Read events and tasks by ID or filters. view=definitions includes undated and completed tasks; "
         "view=occurrences returns an agenda, defaulting to today in the connected profile timezone."
     ),
-    "create_event": "Create a timed, point, all-day or anniversary event. Timed events reject detected scheduling conflicts.",
+    "create_event": "Create an event. Timed events accept an organizer and participants with private contact_id, public attendee snapshot (mailto: address), or both. No invitations are sent.",
     "update_event": (
-        "Update event fields. Timed recurring events support series, occurrence or future scope; "
+        "Update event fields. Omit participants to preserve; supply the whole roster to replace. No invitations. Timed recurring events support series, occurrence or future scope; "
         "an occurrence timestamp requires explicit occurrence/future scope. Other event types require series scope."
     ),
     "delete_event": "Delete an event. Defaults to the whole series; timed occurrence/future deletion requires explicit scope and original occurrence time.",
@@ -24,10 +24,10 @@ TOOL_DESCRIPTIONS = {
     "update_task": "Update task fields or reopen a completed task with state=TODO. Use complete_task to record completion.",
     "delete_task": "Permanently delete a task by ID. To retain the record, update its state to CANCELLED instead.",
     "complete_task": "Complete a TODO/BLOCKED task. Org repeaters advance dates and return to TODO; other tasks become DONE. Retrying a repeating completion can advance it again.",
-    "query_contacts": "Find contacts by ID, name substring or email substring. Phone numbers and notes are returned details, not search filters.",
-    "create_contact": "Create a contact with name and optional email, phone and notes. Does not send messages or invitations.",
-    "update_contact": "Update contact details by ID. Omitted fields stay unchanged; null clears optional fields. Notes replace the whole notes field.",
-    "delete_contact": "Permanently delete a contact by ID. Linked documents and event participant email identifiers remain unchanged.",
+    "query_contacts": "Find contacts by ID, name substring or any email substring. Phone numbers and notes are returned details, not search filters.",
+    "create_contact": "Create one contact with name, optional notes and labeled emails/phones. Mark one preferred per list or default to first. Scalar email/phone refer to preferred entries. Never merges.",
+    "update_contact": "Patch by ID. Omitted fields stay unchanged. Scalar email/phone edit the preferred slot; null removes it and promotes the next. Arrays replace one entire list; [] clears it. Notes replace the whole field.",
+    "delete_contact": "Delete an unlinked contact. Explicitly unlink event participations first.",
 }
 
 

@@ -6,6 +6,7 @@
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from schedule_core.contact_channels import apply_channels
 from schedule_core.db.models import Contact
 from schedule_core.db.dao import ContactCreate
 from schedule_core.db.service import DatabaseService
@@ -29,7 +30,8 @@ class CreateContactStrategy(DatabaseExecutionStrategy[ContactCreate, Contact]):
         # Create the Contact ORM model instance from the DAO
         # SQLModel handles the mapping if fields match
         # We use model_validate to ensure default_factory is called for timestamps etc.
-        new_contact = Contact.model_validate(data.model_dump(exclude_unset=True))
+        new_contact = Contact.model_validate(data.model_dump(include={"name", "notes"}))
+        apply_channels(new_contact, data.model_dump(include=data.model_fields_set))
 
         session.add(new_contact)
         try:

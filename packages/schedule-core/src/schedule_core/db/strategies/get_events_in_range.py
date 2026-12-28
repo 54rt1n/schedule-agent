@@ -10,13 +10,14 @@ from sqlmodel import select
 from typing import List
 
 from schedule_core.core.logging_config import get_logger
-from schedule_core.db.models import Event
+from schedule_core.db.models import Event, Participant
 from schedule_core.db.service import DatabaseService
 from schedule_core.db.strategies.base import DatabaseExecutionStrategy
 from schedule_core.db.dao import EventResponse, TimeRange
 from schedule_core.event.date_utils import DateUtils
 
 logger = get_logger(__name__)
+
 
 class GetEventsInRangeStrategy(DatabaseExecutionStrategy[TimeRange, List[EventResponse]]):
     """Strategy to retrieve event instances overlapping a given time range."""
@@ -42,12 +43,16 @@ class GetEventsInRangeStrategy(DatabaseExecutionStrategy[TimeRange, List[EventRe
         """
         start = data.start_time
         end = data.end_time
-        logger.debug(f"Executing GetEventsInRangeStrategy: Start={start.isoformat()}, End={end.isoformat()}")
+        logger.debug(
+            f"Executing GetEventsInRangeStrategy: Start={start.isoformat()}, End={end.isoformat()}"
+        )
 
         # 1. Normalize input range to naive UTC for DB queries
         start_naive_utc = self.date_utils.normalize_to_utc(start).replace(tzinfo=None)
         end_naive_utc = self.date_utils.normalize_to_utc(end).replace(tzinfo=None)
-        logger.debug(f"Querying DB with naive UTC range: Start={start_naive_utc.isoformat()}, End={end_naive_utc.isoformat()}")
+        logger.debug(
+            f"Querying DB with naive UTC range: Start={start_naive_utc.isoformat()}, End={end_naive_utc.isoformat()}"
+        )
 
         # Keep aware UTC versions for recurrence expansion
         range_start_aware_utc = start_naive_utc.replace(tzinfo=UTC)
@@ -56,11 +61,15 @@ class GetEventsInRangeStrategy(DatabaseExecutionStrategy[TimeRange, List[EventRe
         final_event_instances = []
 
         # 2. Get strictly non-recurring events directly overlapping the range
-        non_recurring_stmt = select(Event).where(
-            Event.rrule.is_(None),
-            Event.start_time < end_naive_utc,
-            Event.end_time > start_naive_utc,
-        ).options(selectinload(Event.participants)) # Load participants if needed
+        non_recurring_stmt = (
+            select(Event)
+            .where(
+                Event.rrule.is_(None),
+                Event.start_time < end_naive_utc,
+                Event.end_time > start_naive_utc,
+            )
+            .options(selectinload(Event.participants))
+        )  # Load participants if needed
         result_non_recurring = await session.execute(non_recurring_stmt)
         scalars = result_non_recurring.scalars()
         non_recurring_events = list(scalars.all())
@@ -72,13 +81,13 @@ class GetEventsInRangeStrategy(DatabaseExecutionStrategy[TimeRange, List[EventRe
             select(Event)
             .where(
                 Event.rrule.is_not(None),
-                Event.start_time < end_naive_utc, # Base start must be before range end
+                Event.start_time < end_naive_utc,  # Base start must be before range end
                 # Add condition for UNTIL/COUNT if possible (optimisation)
             )
             .options(
                 selectinload(Event.participants),
                 selectinload(Event.excluded_dates),
-                selectinload(Event.modified_instances)
+                selectinload(Event.modified_instances),
             )
         )
         result_recurring_base = await session.execute(recurring_base_stmt)
@@ -107,7 +116,7 @@ class GetEventsInRangeStrategy(DatabaseExecutionStrategy[TimeRange, List[EventRe
                 )
             except Exception as e:
                 logger.exception(f"Error expanding recurrence for event {base_event.id}: {e}")
-                continue # Skip this event if expansion fails
+                continue  # Skip this event if expansion fails
 
             # Filter expanded occurrences for overlap with the *original aware* query range
             for occ_data in expanded_occurrences_data:
@@ -116,21 +125,33 @@ class GetEventsInRangeStrategy(DatabaseExecutionStrategy[TimeRange, List[EventRe
                 occ_end_aware_utc = occ_data["end_time"]
 
                 # Overlap check with original aware range
-                if occ_start_aware_utc < range_end_aware_utc and occ_end_aware_utc > range_start_aware_utc:
+                if (
+                    occ_start_aware_utc < range_end_aware_utc
+                    and occ_end_aware_utc > range_start_aware_utc
+                ):
                     # Create a transient Event object for the instance
                     instance_event = Event(
                         # Use modified ID if it exists, else base ID
                         id=occ_data.get("modified_instance_id") or base_event.id,
                         title=occ_data["title"],
-                        start_time=occ_start_aware_utc.replace(tzinfo=None), # Store naive UTC
-                        end_time=occ_end_aware_utc.replace(tzinfo=None),   # Store naive UTC
+                        start_time=occ_start_aware_utc.replace(tzinfo=None),  # Store naive UTC
+                        end_time=occ_end_aware_utc.replace(tzinfo=None),  # Store naive UTC
                         time_zone=occ_data["time_zone"],
                         location=occ_data["location"],
                         notes=occ_data["notes"],
-                        rrule=None, # Instances don't have RRULE
+                        rrule=None,  # Instances don't have RRULE
                         created_at=base_event.created_at,
                         updated_at=base_event.updated_at,
-                        participants=base_event.participants, # Carry over participants
+                        uid=base_event.uid,
+                        sequence=base_event.sequence,
+                        dtstamp=base_event.dtstamp,
+                        organizer=base_event.organizer,
+                        calendar_id=base_event.calendar_id,
+                        description=base_event.description,
+                        # Never reparent persistent children onto a transient occurrence.
+                        participants=[
+                            Participant(**p.model_dump()) for p in base_event.participants
+                        ],
                     )
                     final_event_instances.append(instance_event)
                     logger.debug(

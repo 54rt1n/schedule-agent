@@ -15,7 +15,9 @@ from sqlalchemy import select
 
 from schedule_core import calendar_service as service
 from schedule_core.contracts import Contract, EventCreateRequest
+from schedule_core.participation import from_event
 from schedule_core.db.models import Event, ExcludedDate, ModifiedInstance
+from schedule_core.ics_duration import component_durations, duration_end
 from schedule_core.items import (
     ItemRecord,
     ItemRequest,
@@ -309,9 +311,8 @@ def parse_org_file(path, timezone):
                     end_time=end,
                     rrule=rule,
                     description=json.loads(props.get("DESCRIPTION_JSON", "null")),
-                    participant_identifiers=[
-                        v.strip() for v in props.get("PARTICIPANTS", "").split(",") if v.strip()
-                    ],
+                    participants=[{"attendee": a} for a in json.loads(props.get("GUESTS_JSON", "[]"))],
+                    organizer=json.loads(props.get("ORGANIZER_JSON", "null")),
                 )
             excluded = [datetime.fromisoformat(s) for s in json.loads(props.get("EXCLUDED", "[]"))]
             modified = [
@@ -325,12 +326,15 @@ def parse_org_file(path, timezone):
 def parse_ics_file(path, timezone):
     from icalendar import Calendar
 
-    from schedule_core.ics_duration import component_durations, duration_end
-
     raw = path.read_bytes()
     calendar = Calendar.from_ical(raw)
+    yield from convert_calendar(calendar, timezone, component_durations(raw))
+
+
+def convert_calendar(calendar, timezone, component_lengths):
+    """Convert parsed components; callers supply lexical durations in walk order."""
     components = [c for c in calendar.walk() if c.name in {"VEVENT", "VTODO"}]
-    durations = dict(zip((id(c) for c in components), component_durations(raw), strict=True))
+    durations = dict(zip((id(c) for c in components), component_lengths, strict=True))
     bases = {}
     exceptions = {}
     for component in components:
@@ -391,18 +395,18 @@ def parse_ics_file(path, timezone):
             )
         if isinstance(start, datetime) and end:
             rule = c.get("RRULE")
-            attendees = c.get("ATTENDEE", [])
-            if not isinstance(attendees, list):
-                attendees = [attendees]
+            # Recurrence identity is normalized separately in the master's zone.
+            component = c.copy()
+            component.pop("RECURRENCE-ID", None)
+            roster = from_event(component)
             return EventCreateRequest(
                 **common,
                 description=str(c["X-SCHEDULE-DESCRIPTION"]) if "X-SCHEDULE-DESCRIPTION" in c else None,
                 start_time=start,
                 end_time=end,
                 rrule=rule.to_ical().decode() if rule else None,
-                participant_identifiers=[
-                    str(a).removeprefix("MAILTO:").removeprefix("mailto:") for a in attendees
-                ],
+                uid=roster.uid, sequence=roster.sequence or 0, dtstamp=roster.dtstamp,
+                participants=roster.participants, organizer=roster.organizer,
             )
         return ItemRequest(
             **common,
@@ -468,10 +472,15 @@ def parse_ics_file(path, timezone):
                 if str(ex.get("STATUS", "")).upper() == "CANCELLED":
                     excluded.append(identity)
                 else:
+                    override = convert(ex)
+                    if isinstance(override, EventCreateRequest) and (
+                        override.participants != record.participants or override.organizer != record.organizer
+                    ):
+                        raise ValueError("Occurrence-specific guest changes are unsupported")
                     modified.append(
                         ImportedException(
                             original_start=identity,
-                            event=convert(ex),
+                            event=override,
                         )
                     )
             yield 0, record.title, {"ID": uid}, record, excluded, modified
@@ -632,6 +641,11 @@ async def plan_import(session, request):
             if existing and previous_kind is None:
                 if isinstance(record, EventCreateRequest):
                     full = await service.get_event(session, uid)
+                    if record.uid is None:
+                        record.uid = full.uid
+                        record.sequence = full.sequence
+                    if record.dtstamp is None:
+                        record.dtstamp = service.utc(full.dtstamp)
                     before = service.detail(full).model_dump(
                         include=set(EventCreateRequest.model_fields), mode="json"
                     )
@@ -703,6 +717,10 @@ async def apply_import(session, plan):
             session.add(identity)
         if record.action not in {"create", "update"}:
             continue
+        if await session.get(Event, record.id) is not None:
+            previous = await service.get_event(session, record.id)
+            if any(p.contact_id is not None for p in previous.participants):
+                raise ValueError("Cannot replace private event links through file import")
         if record.event:
             old_item = await session.get(ItemRecord, record.id)
             if old_item is not None:

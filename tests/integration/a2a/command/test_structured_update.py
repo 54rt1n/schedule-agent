@@ -60,8 +60,7 @@ async def test_handle_structured_update_success(
         payload=update_payload_dict, # Pass dict directly
         task_manager=task_manager,
         db_service=db_service,
-        conflict_resolver=conflict_resolver,
-        date_utils=date_utils,
+
     )
 
     # 4. Assertions (Task completion)
@@ -115,8 +114,7 @@ async def test_handle_structured_update_not_found(
         payload=update_payload_dict, # Pass dict directly
         task_manager=task_manager,
         db_service=db_service,
-        conflict_resolver=conflict_resolver,
-        date_utils=date_utils,
+
     )
 
     assert final_task is not None
@@ -148,8 +146,7 @@ async def test_handle_structured_update_invalid_payload(
             payload=invalid_payload_dict, # Pass invalid dict directly
             task_manager=task_manager,
             db_service=db_service,
-            conflict_resolver=conflict_resolver,
-            date_utils=date_utils,
+
         )
 
     assert "Invalid data provided for event update." in str(exc_info.value)

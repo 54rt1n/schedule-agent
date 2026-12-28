@@ -27,7 +27,7 @@ async def test_schedule_create_event_success(
         "time_zone": "UTC",
         "location": "MCP Test Location",
         "notes": "Integration test via MCP handler for create.",
-        "participant_identifiers": ["mcp-create-test@example.com"],
+        "participants": [{"attendee":{"address":"mailto:mcp-create-test@example.com"}}],
         "rrule": None,
     }
 

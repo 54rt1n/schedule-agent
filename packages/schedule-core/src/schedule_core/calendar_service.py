@@ -8,9 +8,11 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
+from sqlmodel import col as sql_column
 
+from schedule_core.contact_channels import apply_channels, email_matches
 from schedule_core.contracts import (
     ContactDetail,
     EventCreateRequest,
@@ -25,6 +27,7 @@ from schedule_core.db.models import (
     Participant,
 )
 from schedule_core.wall_time import require_existing_time
+from schedule_core.participation import Participation, Roster
 
 
 class ApplicationError(Exception):
@@ -44,15 +47,16 @@ def stored(value):
 
 def detail(event):
     values = {
-        key: getattr(event, key)
-        for key in EventCreateRequest.model_fields
-        if key != "participant_identifiers"
+        key: getattr(event, key) for key in EventCreateRequest.model_fields if key != "participants"
     }
     values.update(
         id=event.id,
         start_time=utc(event.start_time),
         end_time=utc(event.end_time),
-        participant_identifiers=[p.identifier for p in event.participants],
+        dtstamp=utc(event.dtstamp),
+        participants=[
+            Participation(contact_id=p.contact_id, attendee=p.attendee) for p in event.participants
+        ],
         created_at=utc(event.created_at),
         updated_at=utc(event.updated_at),
     )
@@ -147,7 +151,11 @@ async def list_events(
     for event in events:
         if calendar and event.calendar_id != calendar:
             continue
-        if participant and participant not in [p.identifier for p in event.participants]:
+        if participant and not any(
+            (p.contact_id and participant == f"contact:{p.contact_id}")
+            or (p.attendee and participant in (p.attendee["address"], p.attendee["address"][7:]))
+            for p in event.participants
+        ):
             continue
         candidates = [detail(event)] if definitions else occurrences(event, utc(start), utc(end))
         result.extend(
@@ -225,21 +233,42 @@ async def check_series_conflicts(session, event, proposed):
 
 def apply_fields(event, request):
     for key, value in request.model_dump().items():
-        if key == "participant_identifiers":
+        if key in {"participants", "uid", "dtstamp", "sequence"}:
             continue
         setattr(event, key, stored(value) if key in {"start_time", "end_time"} else value)
     event.updated_at = datetime.now(UTC).replace(tzinfo=None)
 
 
-async def set_participants(session, event, identifiers):
+def revise(event: Event) -> None:
+    if event.sequence >= 2147483647:
+        raise ValueError("Calendar revision exhausted")
+    event.sequence += 1
+    event.dtstamp = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    event.updated_at = datetime.now(UTC).replace(tzinfo=None)
+
+
+async def require_unlinked(session, contact_id):
+    if (
+        await session.scalar(select(Participant).filter_by(contact_id=contact_id).limit(1))
+        is not None
+    ):
+        raise ApplicationError("contact_in_use", "Unlink this contact from events before deletion")
+
+
+async def set_participants(session, event, people):
+    roster = Roster(
+        uid=event.uid,
+        sequence=event.sequence,
+        dtstamp=utc(event.dtstamp),
+        organizer=event.organizer,
+        participants=people,
+    )
+    for person in roster.participants:
+        if person.contact_id is not None:
+            await contact_get(session, person.contact_id)
     await session.execute(delete(Participant).where(Participant.event_id == event.id))
-    for value in dict.fromkeys(identifiers):
-        if value.startswith("contact:"):
-            contact = await contact_get(session, value.removeprefix("contact:"))
-            if not contact.email:
-                raise ValueError("Participant contact has no email")
-            value = contact.email
-        session.add(Participant(event_id=event.id, identifier=value))
+    for position, person in enumerate(roster.participants):
+        session.add(Participant(event_id=event.id, position=position, **person.model_dump()))
     await session.flush()
     await session.refresh(event, ["participants"])
 
@@ -250,10 +279,14 @@ async def create_event(session, request, *, allow_overlap=False, event_id=None):
         if conflicts:
             raise ApplicationError("conflict", "Scheduling conflict detected", conflicts)
     event = Event(id=event_id) if event_id else Event()
+    event.uid = request.uid if request.uid is not None else str(event.id)
+    event.sequence = request.sequence
+    if request.dtstamp is not None:
+        event.dtstamp = stored(request.dtstamp)
     apply_fields(event, request)
     session.add(event)
     await session.flush()
-    await set_participants(session, event, request.participant_identifiers)
+    await set_participants(session, event, request.participants)
     return detail(event)
 
 
@@ -288,6 +321,10 @@ async def update_event(
         if original is None:
             raise ValueError("--occurrence is required for occurrence/future scope")
         original = occurrence_start(event, original)
+        if scope == "occurrence" and any(
+            utc(x.excluded_date) == original for x in event.excluded_dates
+        ):
+            raise ValueError("Restore the excluded occurrence before editing it")
         current.update(start_time=original, end_time=original + (base.end_time - base.start_time))
         if scope == "occurrence":
             modified = next(
@@ -304,7 +341,7 @@ async def update_event(
                     time_zone=modified.time_zone,
                 )
             current["rrule"] = None
-            if {"rrule", "participant_identifiers", "calendar_id", "description"} & values.keys():
+            if {"rrule", "participants", "organizer", "calendar_id", "description"} & values.keys():
                 raise ValueError(
                     "Recurrence, calendar, participants and description belong to the series"
                 )
@@ -342,6 +379,9 @@ async def update_event(
             )
         return await split_series(session, event, original, merged, allow_overlap)
     if scope == "occurrence":
+        revise(event)
+        merged.sequence = event.sequence
+        merged.dtstamp = utc(event.dtstamp)
         item = next(
             (m for m in event.modified_instances if utc(m.original_date) == original),
             None,
@@ -366,8 +406,17 @@ async def update_event(
             id=event.id,
             occurrence=OccurrenceRef(series_id=event.id, original_start=original),
         )
+
+    def public(value):
+        return [p.attendee for p in value.participants if p.attendee is not None]
+
+    if public(base) != public(merged) or any(
+        getattr(base, key) != getattr(merged, key) for key in values if key != "participants"
+    ):
+        revise(event)
     apply_fields(event, merged)
-    await set_participants(session, event, merged.participant_identifiers)
+    if "participants" in values:
+        await set_participants(session, event, merged.participants)
     await session.flush()
     return detail(event)
 
@@ -407,7 +456,11 @@ async def split_series(session, event, original, merged, allow_overlap):
             if rule.before(utc(point), inc=True) != utc(point):
                 raise ValueError("Replacement recurrence would orphan a future exception")
     await truncate_series(session, event, original)
-    replacement = await create_event(session, merged, allow_overlap=True)
+    replacement = await create_event(
+        session,
+        merged.model_copy(update={"uid": None, "dtstamp": None, "sequence": 0}),
+        allow_overlap=True,
+    )
     for model, rows in ((ExcludedDate, excluded), (ModifiedInstance, modified)):
         for values in rows:
             session.add(model(event_id=replacement.id, **values))
@@ -430,6 +483,7 @@ async def truncate_series(session, event, original):
     ]
     parts.append("UNTIL=" + (original - timedelta(seconds=1)).strftime("%Y%m%dT%H%M%SZ"))
     event.rrule = ";".join(parts)
+    revise(event)
     for model, col in (
         (ModifiedInstance, ModifiedInstance.original_date),
         (ExcludedDate, ExcludedDate.excluded_date),
@@ -452,6 +506,7 @@ async def delete_event(session, event_id, *, scope="series", occurrence=None):
         if scope == "future":
             await truncate_series(session, event, original)
         elif not any(utc(x.excluded_date) == original for x in event.excluded_dates):
+            revise(event)
             session.add(ExcludedDate(event_id=event.id, excluded_date=stored(original)))
             await session.flush()
             await session.refresh(event, ["excluded_dates"])
@@ -464,6 +519,7 @@ async def delete_event(session, event_id, *, scope="series", occurrence=None):
 async def restore_occurrence(session, event_id, original):
     event = await get_event(session, event_id)
     original = occurrence_start(event, original)
+    revise(event)
     base = detail(event)
     proposed = EventCreateRequest.model_validate(
         {
@@ -499,10 +555,10 @@ async def contact_get(session, contact_id):
 
 
 def contact_detail(contact):
-    values = contact.model_dump()
-    for key in ("created_at", "updated_at"):
-        values[key] = utc(values[key])
-    return ContactDetail.model_validate(values)
+    detail = ContactDetail.model_validate(contact)
+    detail.created_at = utc(contact.created_at)
+    detail.updated_at = utc(contact.updated_at)
+    return detail
 
 
 async def contact_list(session, name=None, email=None):
@@ -510,21 +566,30 @@ async def contact_list(session, name=None, email=None):
     if name:
         statement = statement.where(Contact.name.icontains(name))
     if email:
-        statement = statement.where(Contact.email.icontains(email))
+        statement = statement.where(email_matches(email))
     return [contact_detail(c) for c in (await session.execute(statement)).scalars().all()]
 
 
-async def contact_write(session, request, contact_id=None):
-    contact = await contact_get(session, contact_id) if contact_id else Contact()
-    values = request.model_dump(exclude_unset=contact_id is not None)
+async def contact_write(session, request, contact_id=None, *, import_id=None):
+    if contact_id is not None:
+        contact = await contact_get(session, contact_id)
+    elif import_id is not None:
+        contact = await session.get(Contact, import_id) or Contact(id=import_id)
+    else:
+        contact = Contact()
+    values = request.model_dump(include=request.model_fields_set - {"id"})
     if not values:
         raise ValueError("No fields provided to update")
-    if values.get("email"):
-        existing = (
-            await session.execute(select(Contact).where(Contact.email == values["email"]))
-        ).scalar_one_or_none()
-        if existing is not None and existing.id != contact.id:
-            raise ApplicationError("duplicate", "Email already exists for another contact")
+    apply_channels(contact, values)
+    if request.model_fields_set & {"email", "emails"}:
+        matches = [email_matches(e["value"], exact=True) for e in contact.emails]
+        with session.no_autoflush:
+            if matches and await session.scalar(
+                select(sql_column(Contact.id))
+                .where(sql_column(Contact.id) != contact.id, or_(*matches))
+                .limit(1)
+            ):
+                raise ApplicationError("duplicate", "Email already exists for another contact")
     for key, value in values.items():
         setattr(contact, key, value)
     contact.updated_at = datetime.now(UTC).replace(tzinfo=None)

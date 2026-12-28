@@ -21,7 +21,7 @@ from schedule_a2a.exceptions import (
 )
 from schedule_core.core.logging_config import get_logger, setup_logging
 from schedule_core.core.settings import Settings
-from schedule_core.db.service import DatabaseService
+from schedule_core.profile import open_store
 from schedule_core.event.conflict_resolver import ConflictResolver
 from schedule_core.event.date_utils import DateUtils
 from schedule_core.event.exporters.ical_exporter import ICalExporter
@@ -82,8 +82,8 @@ def main(settings: Settings) -> FastAPI:
         # Initialize resources on startup
         logger.info("Lifespan startup: Initializing resources...")
 
+        app.state.db_service = await open_store(settings)
         try:
-            await app.state.db_service.initialize()
             app.state.date_utils = DateUtils()
             app.state.llm_provider = (
                 LLMProvider.from_settings(settings) if settings.llm_api_key else None
@@ -114,9 +114,7 @@ def main(settings: Settings) -> FastAPI:
     app.state.settings = settings
     logger.info("Settings initialized.")
 
-    # 1. Database Service
-    app.state.db_service = DatabaseService.from_settings(settings)
-    logger.info("DatabaseService initialized.")
+
 
     # --- Add Middleware ---
     app.add_middleware(APIKeyAuthMiddleware)
@@ -157,7 +155,7 @@ def main(settings: Settings) -> FastAPI:
                 is_json_decode_error = True  # Mark as JSON decode failure
                 logger.exception(
                     "JSONDecodeError caught by validation handler",
-                    body=raw_body_str,
+
                     request_url=request.url.path,
                 )
                 # Fall through to return ParseError below
@@ -167,8 +165,7 @@ def main(settings: Settings) -> FastAPI:
         # Log the validation error details
         logger.error(
             "RequestValidationError caught by validation handler",
-            errors=exc.errors(),
-            body=raw_body_str,
+
             request_url=request.url.path,
             determined_request_id=request_id,
         )
@@ -178,7 +175,7 @@ def main(settings: Settings) -> FastAPI:
             a2a_exc = A2AParseError(message="Failed to parse JSON request.")
             request_id = None
         else:
-            error_details = exc.errors()
+            error_details = [{"type": e["type"], "loc": e["loc"][:2]} for e in exc.errors()]
             is_invalid_rpc_structure = any(
                 # Check if the error location points specifically to 'method' or 'jsonrpc' within the body
                 err.get("loc") == ("body", "method") or err.get("loc") == ("body", "jsonrpc")

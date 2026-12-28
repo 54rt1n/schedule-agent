@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import ValidationError
 
 from schedule_core.core.logging_config import get_logger
 from schedule_core.db.models import ExcludedDate, ModifiedInstance
@@ -97,6 +97,18 @@ async def test_get_events_in_range_recurring_count(
     assert len(retrieved_events) == len(expected_starts_naive), f"Test ID '{test_id}': Count mismatch"
     assert retrieved_starts_naive == expected_starts_naive, f"Test ID '{test_id}': Start time mismatch"
 
+def test_date_only_until_boundary(date_utils):
+    start = datetime(2024, 12, 1, 10, tzinfo=UTC)
+    rule = "FREQ=DAILY;UNTIL=20241203"
+    # The range parser accepts a bare date. A timed write needs a UTC timestamp.
+    assert list(date_utils._parse_rrule_string(rule, start)) == [
+        start + timedelta(days=i) for i in range(3)
+    ]
+    with pytest.raises(ValidationError, match="UNTIL.*UTC"):
+        EventCreate(title="Boundary", start_time=start, end_time=start + timedelta(hours=1),
+                    time_zone="UTC", rrule=rule)
+
+
 # Refactored UNTIL tests (Case 24 & 25)
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -107,7 +119,7 @@ async def test_get_events_in_range_recurring_count(
             "until_date",
             "Event With Until Date",
             datetime(2024, 12, 1, 10, 0, 0, tzinfo=UTC),
-            "FREQ=DAILY;UNTIL=20241203", # Inclusive, last instance on Dec 3
+            "FREQ=DAILY;UNTIL=20241203T235959Z", # Inclusive, last instance on Dec 3
             datetime(2024, 12, 1, 0, 0, 0, tzinfo=UTC), # Query covers all possible
             datetime(2024, 12, 5, 0, 0, 0, tzinfo=UTC),
             [

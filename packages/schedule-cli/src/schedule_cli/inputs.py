@@ -1,6 +1,7 @@
 """Translate command-line fields into application request dictionaries."""
 
 import argparse
+import json
 
 FIELDS = {
     "events": {
@@ -14,7 +15,8 @@ FIELDS = {
         "description": ("--description",),
         "rrule": ("--rrule",),
         "repeat": ("--repeat",),
-        "participant_identifiers": ("--participant",),
+        "participants": ("--participants",),
+        "organizer": ("--organizer",),
     },
     "tasks": {
         "title": ("--title",),
@@ -27,9 +29,11 @@ FIELDS = {
         "repeat": ("--repeat",),
         "state": ("--state",),
     },
-    "contacts": {key: ("--" + key,) for key in ("name", "email", "phone", "notes")},
+    "contacts": {
+        key: ("--" + key,) for key in ("name", "email", "phone", "notes", "emails", "phones")
+    },
     "calendars": {key: ("--" + key,) for key in ("id", "name")},
-    "participants": {"identifiers": ("--participant",)},
+    "participants": {"participants": ("--participants",)},
 }
 CLEARABLE = {
     "events": ("location", "notes", "description", "rrule", "repeat", "end", "participants"),
@@ -56,10 +60,14 @@ def add_input_flags(parser, group, action):
             options["help"] = "ISO date/time; times without an offset use the record timezone"
         if field == "time_zone":
             options["help"] = "IANA timezone, such as America/Chicago"
-        if field in {"participant_identifiers", "identifiers"}:
+        if field == "participants":
+            options.update(type=json.loads, help="JSON array of {contact_id?, attendee?}; replaces roster")
+        if field == "organizer":
+            options.update(type=json.loads, help="Public calendar address object or null")
+        if field in {"emails", "phones"}:
             options.update(
-                action="append",
-                help="Repeat to supply multiple participants; replaces the list on update",
+                type=json.loads,
+                help="JSON list of {value,label,preferred}; replaces this list, [] clears all",
             )
         if field == "state":
             options["choices"] = ["TODO", "BLOCKED"] + (["CANCELLED"] if action == "update" else [])
@@ -94,9 +102,7 @@ def input_payload(args, *, event_kind="timed"):
 
         return payload(args.data)
     for name in clear:
-        field = {"scheduled": "start", "participants": "participant_identifiers"}.get(name, name)
-        if args.command == "events" and getattr(args, "action", None) == "participants":
-            field = "identifiers"
+        field = {"scheduled": "start"}.get(name, name)
         if field in values:
             raise ValueError(f"Cannot set and clear {name} together")
         values[field] = [] if name == "participants" else None

@@ -150,6 +150,8 @@ class DateUtils:
         end_date_str: str | None,
         default_start: str = "today",
         default_end: str = "in 7 days",
+        *,
+        reject_reversed: bool = False,
     ) -> tuple[datetime, datetime]:
         """Parses start/end date strings (often from NLP) into an aware UTC date range.
 
@@ -206,6 +208,8 @@ class DateUtils:
 
             # Ensure start is before end
             if range_start_utc >= range_end_utc:
+                if reject_reversed:
+                    raise InvalidInputError("End date precedes start date")
                 logger.warning(
                     f"Parsed start date '{start_str_to_parse}' is on or after end date '{end_str_to_parse}', adjusting end date."
                 )

@@ -12,10 +12,14 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    StrictBool,
     field_serializer,
     field_validator,
     model_validator,
 )
+
+
+from .participation import Address, Participation, Roster
 
 
 def parse_calendar_date(value):
@@ -50,7 +54,7 @@ class CalendarConfig(Contract):
         return value
 
 
-class EventCreateRequest(Contract):
+class TimedFields(Contract):
     title: str = Field(min_length=1)
     start_time: datetime
     end_time: datetime
@@ -58,7 +62,9 @@ class EventCreateRequest(Contract):
     location: str | None = None
     notes: str | None = None
     rrule: str | None = None
-    participant_identifiers: list[str] = Field(default_factory=list)
+    participants: tuple[Participation, ...] = ()
+    organizer: Address | None = None
+    sequence: int = Field(default=0, strict=True, ge=0, le=2147483647)
     calendar_id: str = "primary"
     description: str | None = None
 
@@ -71,9 +77,9 @@ class EventCreateRequest(Contract):
                 value = value.replace(tzinfo=zone)
             # Reject nonexistent wall times instead of moving a commitment silently.
             local = value.astimezone(zone)
-            if local.astimezone(UTC).astimezone(zone).replace(
+            if local.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != local.replace(
                 tzinfo=None
-            ) != local.replace(tzinfo=None):
+            ):
                 raise ValueError(f"{name} is a nonexistent local time")
             setattr(self, name, value.astimezone(UTC))
         if self.end_time <= self.start_time:
@@ -82,8 +88,7 @@ class EventCreateRequest(Contract):
             import re
 
             if any(
-                int(v) <= 0
-                for v in re.findall(r"(?:INTERVAL|COUNT)=(-?\d+)", self.rrule.upper())
+                int(v) <= 0 for v in re.findall(r"(?:INTERVAL|COUNT)=(-?\d+)", self.rrule.upper())
             ):
                 raise ValueError("Recurrence COUNT and INTERVAL must be positive")
             rule = rrulestr(self.rrule, dtstart=self.start_time.astimezone(zone))
@@ -91,6 +96,11 @@ class EventCreateRequest(Contract):
             if rule is None:
                 raise ValueError("Invalid recurrence rule")
         return self
+
+
+class EventCreateRequest(TimedFields):
+    uid: str | None = None
+    dtstamp: datetime | None = None
 
 
 class EventPatchRequest(Contract):
@@ -101,7 +111,8 @@ class EventPatchRequest(Contract):
     location: str | None = None
     notes: str | None = None
     rrule: str | None = None
-    participant_identifiers: list[str] | None = None
+    participants: tuple[Participation, ...] | None = None
+    organizer: Address | None = None
     calendar_id: str | None = None
     description: str | None = None
     original_start_time: datetime | None = None
@@ -114,7 +125,7 @@ class EventPatchRequest(Contract):
             "end_time",
             "time_zone",
             "calendar_id",
-            "participant_identifiers",
+            "participants",
         }
         for name in self.model_fields_set & required:
             if getattr(self, name) is None:
@@ -122,18 +133,62 @@ class EventPatchRequest(Contract):
         return self
 
 
-class ContactCreateRequest(Contract):
+class ContactChannel(Contract):
+    label: str | None = None
+    preferred: StrictBool = False
+
+
+class ContactPhone(ContactChannel):
+    value: str
+
+
+class ContactEmail(ContactChannel):
+    value: EmailStr
+
+
+class ContactFields(Contract):
+    email: EmailStr | None = None
+    phone: str | None = None
+    notes: str | None = None
+    emails: list[ContactEmail] = Field(default_factory=list)
+    phones: list[ContactPhone] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def preferred_slots(self):
+        for field in ("email", "phone"):
+            entries = getattr(self, field + "s")
+            if field + "s" not in self.model_fields_set:
+                continue
+            if len({entry.value for entry in entries}) != len(entries):
+                raise ValueError(f"Duplicate {field} value")
+            if sum(entry.preferred for entry in entries) > 1:
+                raise ValueError(f"Multiple preferred {field} values")
+            entries.sort(key=lambda entry: not entry.preferred)
+            if entries:
+                entries[0] = entries[0].model_copy(update={"preferred": True})
+            first = entries[0].value if entries else None
+            if field in self.model_fields_set and getattr(self, field) != first:
+                raise ValueError(f"Conflicting preferred {field}")
+            setattr(self, field, first)
+        return self
+
+
+class ContactCreateRequest(ContactFields):
     name: str = Field(min_length=1)
-    email: EmailStr | None = None
-    phone: str | None = None
-    notes: str | None = None
+
+    @model_validator(mode="after")
+    def scalar_projection(self):
+        # MCP shallow dumps include defaults. Keep them consistent without
+        # marking a legacy import as an explicit replacement of the list.
+        if self.email is not None and "emails" not in self.model_fields_set:
+            self.emails[:] = [ContactEmail(value=self.email, preferred=True)]
+        if self.phone is not None and "phones" not in self.model_fields_set:
+            self.phones[:] = [ContactPhone(value=self.phone, preferred=True)]
+        return self
 
 
-class ContactPatchRequest(Contract):
+class ContactPatchRequest(ContactFields):
     name: str | None = None
-    email: EmailStr | None = None
-    phone: str | None = None
-    notes: str | None = None
 
     @model_validator(mode="after")
     def valid_name(self):
@@ -147,8 +202,20 @@ class OccurrenceRef(Contract):
     original_start: datetime
 
 
-class EventDetail(EventCreateRequest):
+class EventDetail(TimedFields):
     id: UUID
+    uid: str
+    dtstamp: datetime
+
+    def roster(self) -> Roster:
+        return Roster(
+            uid=self.uid,
+            sequence=self.sequence,
+            dtstamp=self.dtstamp,
+            organizer=self.organizer,
+            participants=self.participants,
+        )
+
     created_at: datetime | None = None
     updated_at: datetime | None = None
     occurrence: OccurrenceRef | None = None

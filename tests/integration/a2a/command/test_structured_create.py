@@ -28,7 +28,7 @@ async def test_handle_structured_create_success(
         "end_time": "2024-08-15T11:00:00Z",
         "description": "Discuss integration tests.",
         "location": "Virtual",
-        "attendees": ["test@example.com"],
+        "participants": [{"attendee": {"address": "mailto:test@example.com"}}],
     }
 
     params = TaskSendParams(
@@ -67,6 +67,7 @@ async def test_handle_structured_create_success(
     created_event_data = artifact.parts[0].data
     assert created_event_data["title"] == input_data["title"]
     assert created_event_data["location"] == input_data["location"]
+    assert created_event_data["participants"][0]["attendee"]["address"] == "mailto:test@example.com"
 
     # Verify in DB (optional but good for integration tests)
     created_event_id = EventGetById(id=uuid.UUID(created_event_data["id"]))

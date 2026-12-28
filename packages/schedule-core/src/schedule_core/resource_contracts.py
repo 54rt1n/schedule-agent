@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 
 from schedule_core.agenda_contracts import AgendaRequest
 from schedule_core.contracts import CalendarDate, Contract, EventDetail
+from schedule_core.participation import Address, Participation
 
 
 class EventFields(Contract):
@@ -24,7 +25,8 @@ class TimedEvent(EventFields):
     start_time: datetime
     end_time: datetime
     description: str | None = None
-    participant_identifiers: list[str] = Field(default_factory=list)
+    participants: tuple[Participation, ...] = ()
+    organizer: Address | None = None
 
 
 class PointEvent(EventFields):
@@ -68,7 +70,8 @@ class EventPatch(Contract):
     start: CalendarDate | None = None
     end: date | None = None
     description: str | None = None
-    participant_identifiers: list[str] | None = None
+    participants: tuple[Participation, ...] | None = None
+    organizer: Address | None = None
 
 
 class ResourceId(Contract):

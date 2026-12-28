@@ -11,7 +11,7 @@ from schedule_a2a.exceptions import (
 )
 from schedule_core.core.exceptions import (
     DatabaseError, NLPError, EventNotFoundError, TaskNotFoundError, CoreLogicError,
-    ConflictError, ExporterError,
+    ConflictError,
 )
 from schedule_a2a.dto import TaskState
 from schedule_core.db.service import DatabaseService
@@ -346,12 +346,21 @@ async def test_rpc_exception_mapping_conflict_error_to_invalid_params(
             break
     assert found_conflict, f"Conflicting event ID {existing_event.id} not found in artifact"
 
-def test_rpc_exception_mapping_exporter_error_to_internal_error(
-    client: TestClient, auth_headers_valid: dict
+@pytest.mark.asyncio
+async def test_rpc_exception_mapping_exporter_error_to_internal_error(
+    client: TestClient, auth_headers_valid: dict, app_db_service: DatabaseService
 ):
-    """Test ExporterError from service maps to InternalError (-32603)."""
+    """Real invalid stored organizer data must not escape in the response."""
+    from schedule_core.calendar_service import create_event, get_event
+
     task_id = f"task-exporter-error-{uuid.uuid4()}"
-    error_message = "Simulated ICS export service failure"
+    async with app_db_service.get_session(writer=True) as session:
+        entry = await create_event(session, EventCreate(
+            title="Meeting", start_time="2025-01-02T10:00Z", end_time="2025-01-02T11:00Z"
+        ))
+        row = await get_event(session, entry.id)
+        row.organizer = {"contact_id": "private-sentinel"}
+        await session.commit()
 
     export_payload = {"format": "ics", "date_info": {"start_date": "2025-01-01", "end_date": "2025-01-31"}}
     send_params = {
@@ -364,10 +373,7 @@ def test_rpc_exception_mapping_exporter_error_to_internal_error(
     }
     rpc_payload = build_rpc_request("tasks/send", send_params)
 
-    # Patch the export method at its correct location
-    with patch("schedule_core.event.exporters.ical_exporter.ICalExporter.export", side_effect=ExporterError(error_message, data={"reason": "mock failure"})) as mock_export_method:
-
-        response = client.post("/api/rpc", json=rpc_payload, headers=auth_headers_valid)
+    response = client.post("/api/rpc", json=rpc_payload, headers=auth_headers_valid)
 
     assert response.status_code == 200
     response_data = response.json()
@@ -378,12 +384,10 @@ def test_rpc_exception_mapping_exporter_error_to_internal_error(
     error_payload = response_data["error"]
     # Expect mapping to A2A InternalError
     assert error_payload["code"] == InternalError.DEFAULT_CODE # -32603
-    # The API error handler should propagate the original message
-    assert error_payload["message"] == error_message
-    assert error_payload["data"] is not None
-    assert error_payload["data"]["reason"] == "mock failure"
-
-    mock_export_method.assert_called_once()
+    assert error_payload["message"] == "Calendar export failed."
+    assert error_payload.get("data") is None
+    assert "private-sentinel" not in response.text
+    assert "contact_id" not in response.text
 
 def test_rpc_tasks_send_missing_intent_for_structured_data(
     client: TestClient, auth_headers_valid: dict

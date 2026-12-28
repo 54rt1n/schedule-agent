@@ -27,6 +27,9 @@ class DeleteContactStrategy(DatabaseExecutionStrategy[ContactDelete, None]):
         contact_id = data.id
         logger.debug(f"Attempting to delete contact ID: {contact_id}")
 
+        from schedule_core.calendar_service import require_unlinked
+
+        await require_unlinked(session, contact_id)
         statement = sa.delete(Contact).where(Contact.id == contact_id)
 
         try:

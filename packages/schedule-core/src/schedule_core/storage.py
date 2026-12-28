@@ -3,17 +3,19 @@
 import json
 import sqlite3
 from pathlib import Path
+
+from sqlalchemy import text
+
 from schedule_core.contracts import CalendarConfig
 
-SCHEMA_VERSION = 1
+
+SCHEMA_VERSION = 3
 
 
 def read_config(data):
     path = Path(data) / "config.json"
     return (
-        CalendarConfig.model_validate_json(path.read_text())
-        if path.exists()
-        else CalendarConfig()
+        CalendarConfig.model_validate_json(path.read_text()) if path.exists() else CalendarConfig()
     )
 
 
@@ -24,14 +26,17 @@ def write_config(data, config):
     temporary.replace(path)
 
 
-async def migrate(db):
+async def initialize_schema(db):
+    """Create only the current schema in an empty database. Never retrofit a profile."""
     from schedule_core import items
-    from sqlalchemy import text
 
     async with db.engine.begin() as connection:
-        version = (await connection.execute(text("PRAGMA user_version"))).scalar()
-        if version > SCHEMA_VERSION:
-            raise ValueError("Database schema is newer than this CLI")
+        # sqlite3's legacy transaction mode does not begin for DDL.
+        await connection.exec_driver_sql("BEGIN IMMEDIATE")
+        if (await connection.exec_driver_sql("PRAGMA user_version")).scalar() or (
+            await connection.exec_driver_sql("SELECT 1 FROM sqlite_schema LIMIT 1")
+        ).first():
+            raise ValueError("Expected an empty database")
         await connection.run_sync(items.SQLModel.metadata.create_all)
         await connection.execute(text(f"PRAGMA user_version={SCHEMA_VERSION}"))
 
@@ -42,9 +47,7 @@ def inspect_database(path):
         version = db.execute("PRAGMA user_version").fetchone()[0]
         tables = [
             r[0]
-            for r in db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            )
+            for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         ]
         return {
             "integrity": integrity,
@@ -103,7 +106,5 @@ def restore(data, target):
         sqlite3.connect(data / "schedule-agent.db") as dest,
     ):
         source.backup(dest)
-    write_config(
-        data, CalendarConfig.model_validate_json((target / "config.json").read_text())
-    )
+    write_config(data, CalendarConfig.model_validate_json((target / "config.json").read_text()))
     return report

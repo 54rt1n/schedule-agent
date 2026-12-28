@@ -144,4 +144,8 @@ async def test_handle_structured_delete_invalid_payload(
         )
 
     assert "Invalid delete parameters in payload" in str(exc_info.value)
-    assert isinstance(exc_info.value.data, list) # Should contain Pydantic errors
+    assert exc_info.value.data == [
+        {"type": "missing", "loc": ("id",)},
+        {"type": "extra_forbidden", "loc": ()},
+    ]
+    assert "whole-event deletion" in str(exc_info.value)

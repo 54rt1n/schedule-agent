@@ -3,11 +3,11 @@
 
 """iCalendar (.ics) exporter for events."""
 
-from datetime import UTC, datetime
+
 from typing import Any
 
 from icalendar import Calendar, vRecur
-from icalendar import Event as ICalEvent
+
 
 from schedule_core.event.date_utils import DateUtils
 from schedule_core.db.models import Event as DbEvent
@@ -44,9 +44,11 @@ class ICalExporter(CalendarExporter):
 
         for event in events:
             try:
-                ical_event = ICalEvent()
+                from schedule_core.calendar_service import detail
+                from schedule_core.participation import to_event
+
+                ical_event = to_event(detail(event).roster())
                 ical_event.add("summary", event.title)
-                ical_event.add("uid", f"{event.id}@scheduling-agent")  # Ensure unique UID
 
                 # Ensure datetimes are timezone-aware for icalendar
                 # Database stores naive UTC, convert to aware datetime in the event's timezone
@@ -55,21 +57,14 @@ class ICalExporter(CalendarExporter):
 
                 ical_event.add("dtstart", start_aware)
                 ical_event.add("dtend", end_aware)
-                ical_event.add(
-                    "dtstamp", datetime.now(UTC)
-                )  # Timestamp of export creation
+
 
                 if event.location:
                     ical_event.add("location", event.location)
                 if event.notes:
                     ical_event.add("description", event.notes)
 
-                # Add participants if they exist on the event object
-                if hasattr(event, "participants") and event.participants:
-                    # Add attendees
-                    for participant in event.participants:
-                        ical_event.add("attendee", f"MAILTO:{participant.identifier}")
-                        # Optional: Add more attendee properties like CN, ROLE, PARTSTAT
+
 
                 # Add recurrence rule if present
                 if event.rrule:

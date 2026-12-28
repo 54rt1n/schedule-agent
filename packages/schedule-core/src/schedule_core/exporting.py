@@ -7,11 +7,12 @@ from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+from sqlmodel import col
 
 from schedule_core import calendar_service as service
 from schedule_core.contracts import Contract
 from schedule_core.interchange import ImportedException
-from schedule_core.items import item_agenda, item_list
+from schedule_core.items import ItemRecord, item_agenda, item_list
 
 
 class ExportRequest(Contract):
@@ -95,7 +96,7 @@ def timed_snapshot_ids(event):
     }
 
 
-async def export_calendar(session, request):
+async def export_calendar(session, request, *, include_items: bool = True):
     if (request.start is None) != (request.end is None):
         raise ValueError("Export range needs both --start and --end")
     events = await service.list_events(
@@ -111,11 +112,14 @@ async def export_calendar(session, request):
         )
         ids = {e.id for e in relevant}
         events = [e for e in events if e.id in ids]
-    items = await item_list(session)
+    items = await item_list(session) if include_items else []
     # A persisted snapshot owns its identity, including its edits, completion and
     # calendar/range placement. Never regenerate its former state from the source.
     persisted_ids = {item.id for item in items}
     if request.mode == "occurrences":
+        if not include_items:
+            # Timed-only exports still respect existing snapshots, without reading item bodies.
+            persisted_ids.update((await session.execute(select(col(ItemRecord.id)))).scalars())
         persisted_ids.update((await session.execute(select(service.Event.id))).scalars())
         events = [
             event for event in events
@@ -177,8 +181,11 @@ async def export_calendar(session, request):
             lines.append(":LOCATION: " + e.location)
         if e.rrule and request.mode == "definitions":
             lines.append(":RRULE: " + e.rrule)
-        if e.participant_identifiers:
-            lines.append(":PARTICIPANTS: " + ", ".join(e.participant_identifiers))
+        public = [p.attendee.model_dump(exclude_none=True) for p in e.participants if p.attendee]
+        if public or e.organizer:
+            lines.append(":GUESTS_JSON: " + json.dumps(public))
+            if e.organizer:
+                lines.append(":ORGANIZER_JSON: " + e.organizer.model_dump_json())
         row = base.get(e.id)
         if row and row.excluded_dates:
             lines.append(
@@ -189,6 +196,7 @@ async def export_calendar(session, request):
             mods = []
             for m in row.modified_instances:
                 values = e.model_dump(include=set(service.EventCreateRequest.model_fields))
+                values["participants"] = [{"attendee": guest} for guest in public]
                 values.update(
                     start_time=service.utc(m.start_time),
                     end_time=service.utc(m.end_time),
@@ -259,6 +267,12 @@ async def export_calendar(session, request):
 
 
 def render_ics(events, items, base):
+    return build_icalendar(events, items, base).to_ical().decode()
+
+
+def build_icalendar(events, items, base, *, dtstamp: datetime | None = None):
+    """Project each timed definition's persisted public revision and roster."""
+    from schedule_core.participation import to_event
     from icalendar import Calendar, Event, Todo, vRecur
 
     cal = Calendar()
@@ -266,9 +280,7 @@ def render_ics(events, items, base):
     cal.add("version", "2.0")
 
     def entry(e, uid, original=None):
-        c = Event()
-        c.add("uid", str(uid))
-        c.add("dtstamp", datetime.now(UTC))
+        c = to_event(e.roster().model_copy(update={"uid": str(uid)}))
         c.add("summary", e.title)
         c.add("x-schedule-calendar", e.calendar_id)
         c.add("x-schedule-timezone", e.time_zone)
@@ -285,15 +297,14 @@ def render_ics(events, items, base):
             c.add("recurrence-id", original.astimezone(zone))
         elif e.rrule:
             c.add("rrule", vRecur.from_ical(e.rrule))
-        for person in e.participant_identifiers:
-            c.add("attendee", "MAILTO:" + person)
+
         return c
 
     for e in events:
         row = base.get(e.id)
         # Flattened instances get unique UIDs, not duplicate series UIDs.
         uid = (
-            str(e.id)
+            e.uid
             if row or not e.occurrence
             else f"{e.id}/{e.occurrence.original_start.isoformat()}"
         )
@@ -319,7 +330,7 @@ def render_ics(events, items, base):
                         rrule=None,
                     )
                 )
-                cal.add_component(entry(changed, e.id, service.utc(m.original_date)))
+                cal.add_component(entry(changed, e.uid, service.utc(m.original_date)))
     for item in items:
         c = Todo() if item.kind == "task" else Event()
         c.add("uid", str(item.id))
@@ -330,7 +341,7 @@ def render_ics(events, items, base):
             c.add("x-org-repeat", item.repeat)
         if item.location:
             c.add("location", item.location)
-        c.add("dtstamp", datetime.now(UTC))
+        c.add("dtstamp", dtstamp if dtstamp is not None else datetime.now(UTC))
         c.add("summary", item.title)
         if item.start:
             c.add("dtstart", item.start)
@@ -371,4 +382,4 @@ def render_ics(events, items, base):
         if item.notes:
             c.add("description", item.notes)
         cal.add_component(c)
-    return cal.to_ical().decode()
+    return cal

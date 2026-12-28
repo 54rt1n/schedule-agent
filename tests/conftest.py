@@ -1,8 +1,6 @@
-from contextlib import asynccontextmanager
 from datetime import datetime
 import pytest
 import pytest_asyncio
-from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import AsyncSession
 from unittest.mock import AsyncMock, MagicMock
 import uuid
@@ -132,13 +130,9 @@ def test_session():
     return mock_session
 
 @pytest.fixture
-def nlp_processor(settings: Settings, date_utils: DateUtils) -> NLPProcessor:
-    """Provides an NLPProcessor instance, potentially with a mock LLM."""
-    # For integration tests, we might want the real LLMProvider,
-    # but mocking it can speed things up and isolate NLP logic.
-    # Using real provider based on task_manager fixture logic
-    llm_provider = LLMProvider.from_settings(settings=settings)
-    return NLPProcessor(llm_provider=llm_provider, date_utils=date_utils)
+def nlp_processor(date_utils: DateUtils) -> NLPProcessor:
+    """Keep the model boundary offline; live contracts opt in separately."""
+    return NLPProcessor(llm_provider=MagicMock(spec=LLMProvider), date_utils=date_utils)
 
 
 @pytest.fixture

@@ -1,19 +1,12 @@
 """CLI adapters for interchange, recurrence, reporting and calendar items."""
 
-import csv
-import io
 import json
 from datetime import datetime, timedelta
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from schedule_core import calendar_service as service
 from schedule_core.commands import COMMANDS
-from schedule_core.contracts import (
-    CalendarConfig,
-    ContactCreateRequest,
-    EventCreateRequest,
-)
+from schedule_core.contracts import CalendarConfig, EventCreateRequest
 from schedule_core.exporting import ExportRequest, ExportResult, export_calendar
 from schedule_core.interchange import (
     ImportPlan,
@@ -32,6 +25,7 @@ from schedule_core.items import (
 )
 from sqlalchemy import select
 
+from schedule_cli.contact_files import export_contacts, read_contacts
 from schedule_cli.inputs import input_payload
 from schedule_cli.main import payload, timestamp, window
 
@@ -154,7 +148,14 @@ def write_output(path, text):
 
 
 async def execute_extra(db, args, config, data):
-    async with db.get_session() as session:
+    writer = (
+        args.command == "apply-plan"
+        or (args.command == "contacts" and args.action == "import" and args.apply)
+        or (args.command in {"import", "sources"} and getattr(args, "apply", False))
+        or (args.command == "events" and args.operation in {"set", "restore"})
+        or (args.command == "calendars" and args.action != "list")
+    )
+    async with db.get_session(writer=writer) as session:
         result = await operation(session, args, config, data)
         if result.get("success", True):
             await session.commit()
@@ -229,13 +230,13 @@ async def event_extras(session, args):
             await execute(
                 session,
                 "events.update",
-                UpdateEvent(id=args.id, patch={"participant_identifiers": request.identifiers}),
+                UpdateEvent(id=args.id, patch={"participants": request.participants}),
             )
             event = await service.get_event(session, args.id)
         return {
             "success": True,
             "event_id": str(event.id),
-            "identifiers": [p.identifier for p in event.participants],
+            "participants": service.detail(event).participants,
         }
     if args.operation == "restore":
         await service.restore_occurrence(session, args.id, timestamp(args.occurrence))
@@ -300,63 +301,28 @@ async def calendars(session, args):
 async def contact_interchange(session, args):
     if args.action == "export":
         contacts = await service.contact_list(session)
-        records = [c.model_dump(mode="json") for c in contacts]
-        if args.format == "json":
-            content = json.dumps(records, indent=2) + "\n"
-        else:
-            stream = io.StringIO()
-            writer = csv.DictWriter(stream, fieldnames=["id", "name", "email", "phone", "notes"])
-            writer.writeheader()
-            writer.writerows({k: r.get(k) for k in writer.fieldnames} for r in records)
-            content = stream.getvalue()
+        content = export_contacts(contacts, args.format)
         if args.output:
             write_output(args.output, content)
             return {
                 "success": True,
                 "path": str(args.output.resolve()),
-                "count": len(records),
+                "count": len(contacts),
             }
-        return {"success": True, "content": content, "count": len(records)}
-    raw = (
-        json.loads(args.file.read_text())
-        if args.format == "json"
-        else list(csv.DictReader(io.StringIO(args.file.read_text())))
-    )
-    if not isinstance(raw, list):
-        raise ValueError("Contact import must be a list")
-    validated = []
-    for row in raw:
-        values = dict(row)
-        identity = values.pop("id", None)
-        values.pop("created_at", None)
-        values.pop("updated_at", None)
-        for key in ["email", "phone", "notes"]:
-            if values.get(key) == "":
-                values[key] = None
-        validated.append(
-            (
-                UUID(identity) if identity else None,
-                ContactCreateRequest.model_validate(values),
-            )
-        )
-    if args.apply:
-        from schedule_core.db.models import Contact
-
-        for identity, request in validated:
-            old = await session.get(Contact, identity) if identity else None
-            if old:
-                await service.contact_write(session, request, identity)
-            else:
-                new = Contact(**request.model_dump(), **({"id": identity} if identity else {}))
-                session.add(new)
-        await session.flush()
+        return {"success": True, "content": content, "count": len(contacts)}
+    validated = read_contacts(args.file, args.format)
+    contacts = []
+    for request in validated:
+        if args.apply:
+            detail = await service.contact_write(session, request, import_id=request.id)
+            contacts.append(detail.model_dump(mode="json", exclude={"created_at", "updated_at"}))
+        else:
+            contacts.append(request.model_dump(mode="json"))
     return {
         "success": True,
         "applied": args.apply,
         "count": len(validated),
-        "contacts": [
-            {"id": str(i) if i else None, **r.model_dump(mode="json")} for i, r in validated
-        ],
+        "contacts": contacts,
     }
 
 
