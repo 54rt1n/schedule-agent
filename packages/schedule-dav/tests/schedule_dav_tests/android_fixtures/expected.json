@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "contract": "Original synthetic inputs, not captures. Keys are filenames. Assert listed semantics, not property order or spelling. ISO dates have exclusive ends; timed values include offsets. Compare recurrence sets after inclusions, exclusions and exceptions. Guest roles and responses include RFC defaults. Compare alarms as a multiset; offsets are signed seconds from the named anchor. No scheduling delivery.",
+  "sources": {
+    "rfc5545": "https://www.rfc-editor.org/rfc/rfc5545.html",
+    "rfc4791": "https://www.rfc-editor.org/rfc/rfc4791.html",
+    "davx5": "https://github.com/bitfireAT/davx5-ose/blob/95276238ef5de7e3295450c63288e39bd890b0e8/synctools/src/",
+    "path_template": "{main|test}/kotlin/at/bitfire/synctools/mapping/calendar/{relative_path}.kt",
+    "main": {
+      "event": ["AndroidEventHandler", "AndroidEventBuilder", "handler/AccessLevelHandler", "handler/StatusHandler", "handler/AvailabilityHandler"],
+      "duration": ["handler/DurationHandler", "builder/UnknownPropertiesBuilder", "handler/UnknownPropertiesHandler"],
+      "roster": ["handler/OrganizerHandler", "handler/AttendeesHandler", "AttendeeMappings", "builder/AttendeesBuilder"],
+      "alarm": ["handler/RemindersHandler", "builder/RemindersBuilder"],
+      "series": ["AndroidEventHandler", "handler/RecurrenceFieldsHandler", "builder/RecurrenceFieldsBuilder"]
+    },
+    "test": {
+      "event": ["AndroidEventHandlerTest"],
+      "duration": ["handler/DurationHandlerTest"],
+      "roster": ["handler/AttendeesHandlerTest"],
+      "alarm": ["handler/RemindersHandlerTest", "builder/RemindersBuilderTest"],
+      "series": ["AndroidEventHandlerTest", "handler/RecurrenceFieldsHandlerTest", "builder/RecurrenceFieldsBuilderTest"]
+    }
+  },
+  "rfc4791_sections": ["4.1", "5.3.2", "5.3.4", "7.8", "7.9"],
+  "transport": {"create_if_none_match": "*", "create_status": 201, "update_if_match": "fresh GET ETag", "stale_status": 412},
+  "provider_notes": {
+    "event": "Mapped means supported field shapes, not guaranteed UI authoring or device verification. Busy is normally implicit OPAQUE. CLASS is not an authorization policy.",
+    "duration": "The upload handler computes DTEND from provider DURATION. PRIORITY has no dedicated mapping; unknown-property retention is not native editing support.",
+    "roster": "Handler forces RSVP TRUE, omits default required role and uses the main organizer for exceptions. Local owner suppression is Schedule policy, not RFC behavior. The encoded local label is not a deliverable mailbox.",
+    "alarm": "Provider stores minutes before start, including negative values. Absolute and end-relative triggers become start offsets; DISPLAY text is regenerated from title. Server preservation must not depend on that projection.",
+    "series": "Cancelled exceptions upload as EXDATE. Finite rule storage does not prove Android expansion of every BY combination. Builder ignores PERIOD inclusions and RDATE with an infinite RRULE."
+  },
+  "cases": {
+    "text.ics": {
+      "profile": "android-mapped", "source": "event", "rfc5545_sections": ["3.1", "3.3.11", "3.8.1", "3.8.2.7", "3.8.7.4"],
+      "uid": "text@example.org", "summary": "Café, tea; notes \\ draft",
+      "start": "2026-02-03T23:00:00Z", "end": "2026-02-04T00:30:00Z",
+      "location": "Hall B, north; étage 2", "description": "First line\nSecond line with a long list of supplies: paper, pencils, and 彩色 ink.",
+      "status": "TENTATIVE", "class": "PRIVATE", "transp": "TRANSPARENT", "sequence": 3
+    },
+    "duration.ics": {
+      "profile": "standards-only", "source": "duration", "rfc5545_sections": ["3.6.1", "3.8.1.9", "3.8.2.5"],
+      "uid": "duration@example.org", "summary": "Kiln rotation",
+      "start": "2026-02-11T11:15:00Z", "end": "2026-02-11T12:40:00Z", "duration_seconds": 5100,
+      "priority": 2, "status": "CONFIRMED", "class": "CONFIDENTIAL", "transp": "OPAQUE"
+    },
+    "multiday.ics": {
+      "profile": "android-mapped", "source": "event", "rfc5545_sections": ["3.6.1", "3.8.2.2"],
+      "uid": "multiday@example.org", "summary": "Studio closure", "class": "PUBLIC",
+      "start": "2026-10-31", "end": "2026-11-03", "all_day": true
+    },
+    "local.ics": {
+      "profile": "android-mapped", "source": "roster", "rfc5545_sections": ["3.2.2", "3.2.17", "3.8.4.1", "3.8.4.3"],
+      "uid": "local@example.org", "summary": "Sample review",
+      "start": "2026-02-10T14:30:00Z", "end": "2026-02-10T15:30:00Z",
+      "local_self": "mailto:Schedule%20Agent", "organizer": null,
+      "guests": [{"uri": "mailto:visitor@example.org", "cn": null, "role": "REQ-PARTICIPANT", "partstat": "NEEDS-ACTION", "rsvp": true}]
+    },
+    "guests.ics": {
+      "profile": "android-mapped", "source": "roster", "rfc5545_sections": ["3.2.12", "3.2.16", "3.2.17", "3.8.4.1", "3.8.4.3"],
+      "uid": "guests@example.org", "summary": "Exhibit planning",
+      "start": "2026-02-18T17:00:00Z", "end": "2026-02-18T18:00:00Z",
+      "organizer": "mailto:host@example.org",
+      "guests": [
+        {"uri": "mailto:chair@example.org", "cn": "Reed, Taylor", "role": "CHAIR", "partstat": "ACCEPTED", "rsvp": true},
+        {"uri": "mailto:jo@example.org", "cn": "Jo", "role": "OPT-PARTICIPANT", "partstat": "TENTATIVE", "rsvp": true},
+        {"uri": "mailto:kit@example.org", "cn": "Kit", "role": "REQ-PARTICIPANT", "partstat": "DECLINED", "rsvp": true},
+        {"uri": "mailto:ash@example.org", "cn": "Ash", "role": "REQ-PARTICIPANT", "partstat": "NEEDS-ACTION", "rsvp": true}
+      ]
+    },
+    "relative.ics": {
+      "profile": "android-mapped", "source": "alarm", "rfc5545_sections": ["3.6.6", "3.8.6.3"],
+      "uid": "relative@example.org", "summary": "Check prints",
+      "start": "2026-02-21T15:30:00Z", "end": "2026-02-21T16:30:00Z",
+      "alarms": [
+        {"action": "DISPLAY", "description": "Check prints", "related": "START", "seconds": -2700},
+        {"action": "DISPLAY", "description": "Check prints", "related": "START", "seconds": -300},
+        {"action": "DISPLAY", "description": "Check prints", "related": "START", "seconds": 600}
+      ]
+    },
+    "absolute.ics": {
+      "profile": "standards-only", "source": "alarm", "rfc5545_sections": ["3.2.14", "3.6.6", "3.8.6.3"],
+      "uid": "absolute@example.org", "summary": "Close gallery",
+      "start": "2026-02-22T15:30:00Z", "end": "2026-02-22T16:30:00Z",
+      "alarms": [
+        {"action": "DISPLAY", "description": "Collect keys", "at": "2026-02-22T14:00:00Z"},
+        {"action": "DISPLAY", "description": "Lock side door", "related": "END", "seconds": 900}
+      ]
+    },
+    "daily.ics": {
+      "profile": "android-mapped", "source": "series", "rfc5545_sections": ["3.3.10", "3.8.5.1"],
+      "uid": "daily@example.org", "summary": "Inventory day",
+      "start": "2026-04-01", "end": "2026-04-02", "all_day": true,
+      "rrule": "FREQ=DAILY;INTERVAL=2;COUNT=6", "exdates": ["2026-04-03", "2026-04-07", "2026-04-09"],
+      "occurrences": ["2026-04-01", "2026-04-05", "2026-04-11"]
+    },
+    "weekly.ics": {
+      "profile": "android-mapped", "source": "series", "rfc5545_sections": ["3.6.5", "3.8.4.4", "3.8.5.1", "3.8.5.3"],
+      "uid": "weekly@example.org", "summary": "Morning drawing", "tzid": "America/New_York",
+      "start": "2026-03-02T09:00:00-05:00", "end": "2026-03-02T10:00:00-05:00",
+      "rrule": "FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20260318T130000Z",
+      "exdates": ["2026-03-04T09:00:00-05:00", "2026-03-16T09:00:00-04:00"],
+      "exceptions": [{"recurrence_id": "2026-03-11T09:00:00-04:00", "start": "2026-03-12T11:30:00-04:00", "end": "2026-03-12T13:00:00-04:00", "summary": "Guest drawing session", "location": "Annex"}],
+      "occurrences": ["2026-03-02T09:00:00-05:00", "2026-03-09T09:00:00-04:00", "2026-03-12T11:30:00-04:00", "2026-03-18T09:00:00-04:00"]
+    },
+    "monthly.ics": {
+      "profile": "standards-only", "source": "series", "rfc5545_sections": ["3.3.10", "3.8.5"],
+      "uid": "monthly@example.org", "summary": "Last weekday audit",
+      "start": "2026-01-30T16:00:00Z", "end": "2026-01-30T16:30:00Z",
+      "rrule": "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=4",
+      "exdates": ["2026-02-27T16:00:00Z"], "rdates": ["2026-02-26T16:00:00Z"],
+      "occurrences": ["2026-01-30T16:00:00Z", "2026-02-26T16:00:00Z", "2026-03-31T16:00:00Z", "2026-04-30T16:00:00Z"]
+    },
+    "yearly.ics": {
+      "profile": "android-mapped", "source": "series", "rfc5545_sections": ["3.3.10", "3.8.5.3"],
+      "uid": "yearly@example.org", "summary": "Leap day exhibit",
+      "start": "2028-02-29", "end": "2028-03-01", "all_day": true,
+      "rrule": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;COUNT=3",
+      "occurrences": ["2028-02-29", "2032-02-29", "2036-02-29"]
+    },
+    "cancelled.ics": {
+      "profile": "standards-only", "source": "series", "rfc5545_sections": ["3.8.1.11", "3.8.4.4", "3.8.5.3"],
+      "uid": "cancelled@example.org", "summary": "Evening tour",
+      "start": "2026-05-01T18:00:00Z", "end": "2026-05-01T19:00:00Z",
+      "rrule": "FREQ=DAILY;COUNT=3",
+      "exceptions": [{"recurrence_id": "2026-05-02T18:00:00Z", "status": "CANCELLED"}],
+      "occurrences": ["2026-05-01T18:00:00Z", "2026-05-03T18:00:00Z"]
+    }
+  }
+}

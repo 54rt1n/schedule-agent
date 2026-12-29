@@ -18,7 +18,6 @@ from pydantic import (
     model_validator,
 )
 
-
 from .participation import Address, Participation, Roster
 
 
@@ -54,10 +53,60 @@ class CalendarConfig(Contract):
         return value
 
 
-class TimedFields(Contract):
+class DisplayAlarm(Contract):
+    description: str = Field(min_length=1)
+    repeat: int | None = Field(default=None, strict=True, gt=0, le=2147483647)
+    interval_seconds: int | None = Field(default=None, strict=True, gt=0, le=86399)
+    related: Literal["START", "END"] | None = None
+    offset_seconds: int | None = Field(default=None, strict=True)
+    absolute: datetime | None = None
+
+    @model_validator(mode="after")
+    def trigger(self) -> "DisplayAlarm":
+        if (self.repeat is None) != (self.interval_seconds is None):
+            raise ValueError("An alarm repeat and interval must be specified together")
+        if self.absolute is not None:
+            if (
+                self.related
+                or self.offset_seconds is not None
+                or self.absolute.microsecond
+                or self.absolute.tzinfo is None
+            ):
+                raise ValueError("Expected an absolute, whole-second trigger only")
+            self.absolute = self.absolute.astimezone(UTC)
+        elif self.related is None or self.offset_seconds is None:
+            raise ValueError("Relative triggers need a reference and offset")
+        return self
+
+
+class EventProperties(Contract):
+    created: datetime | None = None
+    status: Literal["TENTATIVE", "CONFIRMED", "CANCELLED"] | None = None
+    transparency: Literal["TRANSPARENT", "OPAQUE"] | None = None
+    visibility: Literal["PUBLIC", "PRIVATE", "CONFIDENTIAL"] | None = None
+    priority: int | None = Field(default=None, strict=True, ge=0, le=9)
+    alarms: tuple[DisplayAlarm, ...] = ()
+
+    @field_validator("created")
+    @classmethod
+    def client_created(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.utcoffset() is None or value.microsecond:
+            raise ValueError("CREATED requires an offset and whole seconds")
+        return value.astimezone(UTC)
+
+
+class EventFields(Contract):
+    all_day: StrictBool = False
+    anniversary: StrictBool = False
+    repeat: str | None = Field(default=None, pattern=r"^(?:\+\+|\.\+|\+)[1-9]\d*[dwmy]$")
+    date_exclusions: tuple[date, ...] = ()
+    rdates: tuple[datetime, ...] | None = None
+    properties: EventProperties | None = None
     title: str = Field(min_length=1)
-    start_time: datetime
-    end_time: datetime
+    start_time: CalendarDate
+    end_time: CalendarDate | None = None
     time_zone: str = "UTC"
     location: str | None = None
     notes: str | None = None
@@ -68,11 +117,58 @@ class TimedFields(Contract):
     calendar_id: str = "primary"
     description: str | None = None
 
+    @property
+    def event_kind(self) -> str:
+        if self.all_day:
+            return "anniversary" if self.anniversary else "all_day"
+        return "point" if self.end_time is None else "timed"
+
     @model_validator(mode="after")
     def validate_event(self):
+        import re
+
         zone = ZoneInfo(self.time_zone)
+        if self.rrule and any(
+            int(v) <= 0 for v in re.findall(r"(?:INTERVAL|COUNT)=(-?\d+)", self.rrule.upper())
+        ):
+            raise ValueError("Recurrence COUNT and INTERVAL must be positive")
+        if self.all_day:
+            if type(self.start_time) is not date or (
+                self.end_time is not None and type(self.end_time) is not date
+            ):
+                raise ValueError("All-day events require dates without times")
+            if self.end_time is not None and self.end_time <= self.start_time:
+                raise ValueError("Exclusive end must be after start")
+            if self.rdates or (self.date_exclusions and not self.rrule):
+                raise ValueError("Invalid DATE recurrence exceptions")
+            if self.anniversary and (
+                self.end_time
+                or (self.repeat and not self.repeat.endswith("y"))
+                or (self.rrule and "FREQ=YEARLY" not in self.rrule.upper())
+            ):
+                raise ValueError("Anniversaries are single-day yearly events")
+            if self.rrule:
+                if re.search(
+                    r"BY(?:HOUR|MINUTE|SECOND)=|UNTIL=\d{8}T|FREQ=(?:HOURLY|MINUTELY|SECONDLY)",
+                    self.rrule.upper(),
+                ):
+                    raise ValueError("Invalid date recurrence")
+                rule = rrulestr(
+                    self.rrule, dtstart=datetime.combine(self.start_time, datetime.min.time())
+                )
+                for day in self.date_exclusions:
+                    member = datetime.combine(day, datetime.min.time())
+                    if rule.before(member, inc=True) != member:
+                        raise ValueError("Excluded day is not a series member")
+            return self
+        if self.anniversary or self.date_exclusions:
+            raise ValueError("Anniversaries and DATE exclusions require all_day")
         for name in ("start_time", "end_time"):
             value = getattr(self, name)
+            if value is None:
+                continue
+            if not isinstance(value, datetime):
+                raise ValueError("Expected a date and time")
             if value.tzinfo is None:
                 value = value.replace(tzinfo=zone)
             # Reject nonexistent wall times instead of moving a commitment silently.
@@ -82,15 +178,19 @@ class TimedFields(Contract):
             ):
                 raise ValueError(f"{name} is a nonexistent local time")
             setattr(self, name, value.astimezone(UTC))
-        if self.end_time <= self.start_time:
+        if self.end_time is not None and self.end_time <= self.start_time:
             raise ValueError("end_time must be after start_time")
-        if self.rrule:
-            import re
-
-            if any(
-                int(v) <= 0 for v in re.findall(r"(?:INTERVAL|COUNT)=(-?\d+)", self.rrule.upper())
+        if self.rdates:
+            if (
+                not self.end_time
+                or not self.rrule
+                or any(
+                    t.tzinfo is None or t.microsecond or t < self.start_time for t in self.rdates
+                )
             ):
-                raise ValueError("Recurrence COUNT and INTERVAL must be positive")
+                raise ValueError("RDATE requires a series and whole-second instants from DTSTART")
+            self.rdates = tuple(sorted({t.astimezone(UTC) for t in self.rdates}))
+        if self.rrule:
             rule = rrulestr(self.rrule, dtstart=self.start_time.astimezone(zone))
             # Finite bounded iteration is owned by the query service.
             if rule is None:
@@ -98,15 +198,25 @@ class TimedFields(Contract):
         return self
 
 
-class EventCreateRequest(TimedFields):
+class EventCreateRequest(EventFields):
+    @property
+    def kind(self) -> str:
+        return self.event_kind
+
     uid: str | None = None
     dtstamp: datetime | None = None
 
 
 class EventPatchRequest(Contract):
+    all_day: StrictBool | None = None
+    anniversary: StrictBool | None = None
+    repeat: str | None = None
+    date_exclusions: tuple[date, ...] | None = None
+    rdates: tuple[datetime, ...] | None = None
+    properties: EventProperties | None = None
     title: str | None = None
-    start_time: datetime | None = None
-    end_time: datetime | None = None
+    start_time: CalendarDate | None = None
+    end_time: CalendarDate | None = None
     time_zone: str | None = None
     location: str | None = None
     notes: str | None = None
@@ -122,7 +232,7 @@ class EventPatchRequest(Contract):
         required = {
             "title",
             "start_time",
-            "end_time",
+            "all_day",
             "time_zone",
             "calendar_id",
             "participants",
@@ -202,7 +312,8 @@ class OccurrenceRef(Contract):
     original_start: datetime
 
 
-class EventDetail(TimedFields):
+class EventDetail(EventFields):
+    excluded_dates: tuple[CalendarDate, ...] = ()
     id: UUID
     uid: str
     dtstamp: datetime

@@ -9,7 +9,7 @@ from schedule_core import calendar_service as service
 from schedule_core.contracts import EventCreateRequest
 from schedule_core.exporting import ExportRequest, export_calendar
 from schedule_core.interchange import ImportRequest, apply_import, plan_import
-from schedule_core.items import ItemRequest, complete, item_agenda, item_get, item_write
+from schedule_core.items import ItemRequest, complete, item_write
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -39,27 +39,23 @@ def event(uid="fixture", extra="", title="Appointment"):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["task", "point"])
 async def test_named_zone_survives_persistence_and_dst(db, kind):
-    item = await item_write(
-        db,
-        ItemRequest(
-            kind=kind,
-            title="9AM daily",
-            start=datetime.fromisoformat("2030-03-09T09:00:00-06:00"),
-            time_zone="America/Chicago",
-            repeat="+1d",
-        ),
-    )
+    start = datetime.fromisoformat("2030-03-09T09:00:00-06:00")
+    fields = dict(title="9AM daily", time_zone="America/Chicago", repeat="+1d")
+    if kind == "task":
+        item = await item_write(db, ItemRequest(kind=kind, start=start, **fields))
+    else:
+        item = await service.create_event(db, EventCreateRequest(start_time=start, **fields))
     await db.commit()
     db.expire_all()
     if kind == "task":
         item = await complete(db, item.id, datetime.fromisoformat("2030-03-09T10:00:00-06:00"))
         next_time = item.start
     else:
-        item = await item_get(db, item.id)
-        rows = item_agenda(
+        item = await service.get_event(db, item.id)
+        rows = service.occurrences(
             item, datetime(2030, 3, 10, tzinfo=UTC), datetime(2030, 3, 11, tzinfo=UTC)
         )
-        next_time = datetime.fromisoformat(rows[0]["occurrence_start"])
+        next_time = rows[0].start_time
     assert next_time.astimezone(ZoneInfo("America/Chicago")).hour == 9
     assert next_time.astimezone(UTC).hour == 14
 

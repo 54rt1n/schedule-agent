@@ -99,7 +99,7 @@ def snapshot(data):
 @pytest.mark.parametrize(
     "change",
     [
-        "PRAGMA user_version=4",
+        "PRAGMA user_version=6",
         "PRAGMA user_version=0",
         "DROP TRIGGER contact_unique_email_insert",
         "DROP TRIGGER contact_unique_email_update; CREATE TRIGGER contact_unique_email_update AFTER UPDATE ON contact BEGIN SELECT 1; END",
@@ -135,7 +135,7 @@ async def test_first_run(tmp_path):
     async with mcp(data) as call:
         key = (await call("create_contact", name="MCP"))["contact_id"]
         assert (await call("create_task", title="Task"))["success"]
-    assert cli(data, "doctor")["schema_version"] == 3
+    assert cli(data, "doctor")["schema_version"] == 5
     assert cli(data, "contacts", "get", key)["contact"]["name"] == "MCP"
     pin = database_id(data / DB)
     calendar = await Binding.open(data, pin, "primary")

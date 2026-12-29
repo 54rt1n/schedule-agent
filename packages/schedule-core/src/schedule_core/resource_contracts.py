@@ -1,17 +1,19 @@
 """Public event/task contracts, independent of storage representation and transport."""
 
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from schedule_core.agenda_contracts import AgendaRequest
-from schedule_core.contracts import CalendarDate, Contract, EventDetail
-from schedule_core.participation import Address, Participation
+from schedule_core.contracts import CalendarDate, Contract, EventDetail, EventProperties
+from schedule_core.participation import Address, Attendee, Participation
 
 
 class EventFields(Contract):
+    properties: EventProperties | None = None
+    description: str | None = None
     title: str = Field(min_length=1)
     time_zone: str | None = None
     location: str | None = None
@@ -20,37 +22,59 @@ class EventFields(Contract):
     rrule: str | None = None
 
 
-class TimedEvent(EventFields):
-    kind: Literal["timed"] = "timed"
-    start_time: datetime
-    end_time: datetime
-    description: str | None = None
-    participants: tuple[Participation, ...] = ()
+class ContactReference(Contract):
+    contact: str = Field(min_length=1, description="Exact contact name or email in this profile")
+    attendee: Attendee | None = None
+
+
+ParticipantInput = Participation | ContactReference
+
+
+def event_keys(values: dict) -> dict:
+    result = dict(values)
+    for name in ("start", "end"):
+        if name in result:
+            if name + "_time" in result:
+                raise ValueError(f"Duplicate {name}")
+            result[name + "_time"] = result.pop(name)
+    if "excluded_dates" in result:
+        if "date_exclusions" in result:
+            raise ValueError("Duplicate exclusions")
+        result["date_exclusions"] = result.pop("excluded_dates")
+    return result
+
+
+class EventInput(EventFields):
+    all_day: StrictBool = False
+    anniversary: StrictBool = False
+    repeat: str | None = None
+    date_exclusions: tuple[date, ...] = ()
+    rdates: tuple[datetime, ...] | None = None
+    start_time: CalendarDate
+    end_time: CalendarDate | None = None
+    participants: tuple[ParticipantInput, ...] = ()
     organizer: Address | None = None
 
-
-class PointEvent(EventFields):
-    kind: Literal["point"] = "point"
-    start: datetime
-    repeat: str | None = None
-
-
-class AllDayEvent(EventFields):
-    kind: Literal["all_day"] = "all_day"
-    start: date
-    end: date | None = None
-    repeat: str | None = None
-
-
-class AnniversaryEvent(EventFields):
-    kind: Literal["anniversary"] = "anniversary"
-    start: date
-    repeat: str | None = None
-
-
-EventInput = Annotated[
-    TimedEvent | PointEvent | AllDayEvent | AnniversaryEvent, Field(discriminator="kind")
-]
+    @model_validator(mode="before")
+    @classmethod
+    def normalize(cls, values):
+        if not isinstance(values, dict):
+            return values
+        values = event_keys(values)
+        kind = values.pop("kind", None)
+        if kind is None:
+            return values
+        if kind not in {"timed", "point", "all_day", "anniversary"}:
+            raise ValueError("Unknown event kind")
+        for key, expected in [
+            ("all_day", kind in {"all_day", "anniversary"}),
+            ("anniversary", kind == "anniversary"),
+        ]:
+            if values.setdefault(key, expected) is not expected:
+                raise ValueError("Inconsistent event flags")
+        if kind in {"point", "timed"} and (values.get("end_time") is None) != (kind == "point"):
+            raise ValueError("Inconsistent event end")
+        return values
 
 
 class CreateEvent(Contract):
@@ -58,6 +82,12 @@ class CreateEvent(Contract):
 
 
 class EventPatch(Contract):
+    all_day: StrictBool | None = None
+    anniversary: StrictBool | None = None
+    date_exclusions: tuple[date, ...] | None = None
+    rdates: tuple[datetime, ...] | None = None
+    excluded_dates: tuple[date, ...] | None = None
+    properties: EventProperties | None = None
     title: str | None = None
     time_zone: str | None = None
     location: str | None = None
@@ -65,12 +95,12 @@ class EventPatch(Contract):
     calendar_id: str | None = None
     rrule: str | None = None
     repeat: str | None = None
-    start_time: datetime | None = None
-    end_time: datetime | None = None
+    start_time: CalendarDate | None = None
+    end_time: CalendarDate | None = None
     start: CalendarDate | None = None
-    end: date | None = None
+    end: CalendarDate | None = None
     description: str | None = None
-    participants: tuple[Participation, ...] | None = None
+    participants: tuple[ParticipantInput, ...] | None = None
     organizer: Address | None = None
 
 
@@ -95,28 +125,17 @@ class UpdateEvent(DeleteEvent):
     patch: EventPatch
 
 
-class TimedRecord(EventDetail):
-    kind: Literal["timed"] = "timed"
-
-
-class PointRecord(PointEvent):
-    id: UUID
+class EventRecord(EventDetail):
+    kind: Literal["timed", "point", "all_day", "anniversary"]
+    start: CalendarDate | None = None
+    end: CalendarDate | None = None
     occurrence_start: datetime | None = None
 
-
-class AllDayRecord(AllDayEvent):
-    id: UUID
-    occurrence_start: datetime | None = None
-
-
-class AnniversaryRecord(AnniversaryEvent):
-    id: UUID
-    occurrence_start: datetime | None = None
-
-
-EventRecord = Annotated[
-    TimedRecord | PointRecord | AllDayRecord | AnniversaryRecord, Field(discriminator="kind")
-]
+    @model_validator(mode="after")
+    def check_projection(self):
+        if self.kind != self.event_kind:
+            raise ValueError("Inconsistent event kind")
+        return self
 
 
 class EventResult(Contract):

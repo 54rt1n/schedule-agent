@@ -9,12 +9,8 @@ from icalendar import Calendar, Timezone
 from schedule_core.calendar_service import detail, utc
 from schedule_core.db.models.event import Event, ExcludedDate, ModifiedInstance
 from schedule_core.exporting import build_icalendar
-from schedule_core.items import ItemDetail
 
 from .identity import External
-
-# ItemRecord has no revision time. This is a sentinel, not a Last-Modified value.
-UNKNOWN_STAMP = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -23,7 +19,7 @@ class Exceptions:
     modified_instances: list[ModifiedInstance]
 
 
-def timed_calendar(row: Event) -> Calendar:
+def event_calendar(row: Event) -> Calendar:
     master = detail(row)
 
     excluded = sorted(row.excluded_dates, key=lambda x: x.excluded_date)
@@ -56,27 +52,34 @@ def zone_definition(tzid: str, first: int, last: int) -> Timezone:
     )
 
 
-def encode(row: Event | ItemDetail | External, *, omit_notes: bool = False) -> bytes:
-    external = row if isinstance(row, External) else None
+def project_text(calendar: Calendar, external: External | None) -> None:
+    """Only primary DAV-created appointments have a device-facing description."""
+    device = external is not None and external.row.calendar_id == "primary"
+    for component in calendar.walk("VEVENT"):
+        component.pop("DESCRIPTION", None)
+        description = component.pop("X-SCHEDULE-DESCRIPTION", None)
+        if device and description is not None:
+            component["DESCRIPTION"] = description
+
+
+def encode(row: Event | External, *, omit_notes: bool = False) -> bytes:
+    external = None
     if isinstance(row, External):
+        external = row
         row = row.row
-    if isinstance(row, Event):
-        calendar = timed_calendar(row)
-    elif row.kind == "task":
-        raise ValueError("VTODO does not belong in an event collection")
-    else:
-        calendar = build_icalendar([], [row], {}, dtstamp=UNKNOWN_STAMP)
+    calendar = event_calendar(row)
     if omit_notes:
-        # Core file exports and disposable write round trips retain both fields.
-        for component in calendar.walk("VEVENT"):
-            component.pop("DESCRIPTION", None)
-            component.pop("X-SCHEDULE-DESCRIPTION", None)
+        project_text(calendar, external)
     if external is not None:
         for component in calendar.subcomponents:
             del component["UID"]
             component.add("UID", external.uid)
             # Prevent a stale validator from matching a recreated object.
             component.add("X-SCHEDULE-INSTANCE", str(row.id))
+    return serialize(calendar)
+
+
+def serialize(calendar: Calendar) -> bytes:
     # Derive the transition window from the resource, never today's date. Include
     # explicit distant exceptions and a long projection for unbounded rules.
     years = []

@@ -104,6 +104,21 @@ async def server(data, *, enable=True, binding=None):
 
 
 @pytest.mark.asyncio
+async def test_private_rejection_log(prepared, caplog):
+    async with server(prepared) as call:
+        for key, expected in (("ORGANIZER", "ORGANIZER"), ("X-PRIVATE-MARKER", "other")):
+            caplog.clear()
+            body = BODY.replace("SUMMARY:Lunch", f"SUMMARY:Lunch\r\n{key}:mailto:secret@example.org")
+            await call(body=body, condition=NEW, status=422)
+            assert f"PUT 422 Unsupported content line field={expected}" in caplog.text
+            assert "fields=" in caplog.text
+            assert "DESCRIPTION" in caplog.text
+            for private in ("Lunch", "secret@example.org", "X-PRIVATE-MARKER", NAME):
+                assert private not in caplog.text
+        await call("GET", status=404)
+
+
+@pytest.mark.asyncio
 async def test_opt_in(lab):
     db = lab / "schedule-agent.db"
     for calendar in ("primary", "lab"):
@@ -143,7 +158,11 @@ async def test_cli_restart(prepared):
             await exchange(path, trust, password, "PUT", url, condition=NEW, body=BODY, status=201)
             body = await exchange(path, trust, password, "GET", url, status=200)
         async with running(path, args, "/nested/", tls=trust):
-            assert await exchange(path, trust, password, "GET", url, status=200) == body
+            projected = await exchange(path, trust, password, "GET", url, status=200)
+            assert b"DESCRIPTION:Notes" in body
+            assert projected == body.replace(b"DESCRIPTION:Notes\r\n", b"").replace(
+                b"X-SCHEDULE-DESCRIPTION:Separate\r\n", b""
+            )
             await exchange(path, trust, password, "DELETE", url, status=405)
         assert not path.exists()
 
@@ -197,7 +216,11 @@ async def test_roundtrip(prepared):
         "Café",
     )
     async with server(prepared, enable=False) as call:
-        assert await call("GET", status=200) == (fresh, edited)
+        public_tag, public_body = await call("GET", status=200)
+        assert public_tag != fresh
+        assert public_body == edited.replace("DESCRIPTION:Notes\r\n", "").replace(
+            "X-SCHEDULE-DESCRIPTION:Separate\r\n", ""
+        )
         await call("DELETE", condition=match(fresh), status=405)
     async with server(prepared) as call:
         await call("DELETE", condition=match(fresh), status=204)

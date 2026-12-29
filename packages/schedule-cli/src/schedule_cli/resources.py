@@ -34,7 +34,7 @@ def schedule_query(args):
     return values
 
 
-def command_arguments(args, *, event_kind="timed"):
+def command_arguments(args):
     group, action = args.command, getattr(args, "action", None)
     if group == "agenda" or (group in {"events", "tasks"} and action in {"get", "list"}):
         return "schedule.query", schedule_query(args)
@@ -44,9 +44,9 @@ def command_arguments(args, *, event_kind="timed"):
     if action == "create":
         values = input_payload(args)
         if group == "events":
-            values = {"event": {"kind": "timed", **values}}
+            values = {"event": values}
     elif action == "update":
-        values = {"id": args.id, "patch": input_payload(args, event_kind=event_kind)}
+        values = {"id": args.id, "patch": input_payload(args)}
     elif action == "complete":
         values = {"id": args.id, "completed_at": timestamp(args.at)}
     else:
@@ -57,22 +57,7 @@ def command_arguments(args, *, event_kind="timed"):
 
 
 async def execute_resource(db, args, config):
-    event_kind = "timed"
-    if (
-        args.command == "events"
-        and args.action == "update"
-        and args.data is None
-        and (
-            hasattr(args, "input_start")
-            or hasattr(args, "input_end")
-            or "end" in (getattr(args, "clear", None) or [])
-        )
-    ):
-        current = await dispatch(db, "schedule.query", {"resource": "events", "id": args.id})
-        if not current.events:
-            raise ApplicationError("not_found", f"Event {args.id} not found")
-        event_kind = current.events[0].kind
-    command, values = command_arguments(args, event_kind=event_kind)
+    command, values = command_arguments(args)
     if args.command == "agenda":
         from schedule_core.agenda import agenda_window
         from schedule_core.agenda_contracts import AgendaRequest

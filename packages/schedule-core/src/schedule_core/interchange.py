@@ -15,8 +15,8 @@ from sqlalchemy import select
 
 from schedule_core import calendar_service as service
 from schedule_core.contracts import Contract, EventCreateRequest
-from schedule_core.participation import from_event
 from schedule_core.db.models import Event, ExcludedDate, ModifiedInstance
+from schedule_core.event_properties import read_properties
 from schedule_core.ics_duration import component_durations, duration_end
 from schedule_core.items import (
     ItemRecord,
@@ -25,6 +25,7 @@ from schedule_core.items import (
     SourceRecord,
     item_write,
 )
+from schedule_core.participation import from_event
 
 
 class ImportRequest(Contract):
@@ -136,13 +137,13 @@ def parse_org_file(path, timezone):
             **dict(re.findall(r"(?m)^[ \t]*:([A-Z_]+):[ \t]*(.*?)[ \t]*$", body)),
         }
         inherited.append((level, raw_title, props))
-        props["_source_key"] = "/".join(
-            org_identity_heading(h[1]) for h in inherited
-        )
+        props["_source_key"] = "/".join(org_identity_heading(h[1]) for h in inherited)
         line = text.count("\n", 0, head.start()) + 1
         # Encoded metadata is data, not Org structure or scheduling timestamps.
         scheduling_body = re.sub(
-            r"(?m)^[ \t]*:(?:(?:NOTES|DESCRIPTION)_JSON|MODIFIED|EXCLUDED):.*$", "", body
+            r"(?m)^[ \t]*:(?:[A-Z_]+_JSON|MODIFIED|EXCLUDED|DATE_EXCLUSIONS|CALENDAR_UID):.*$",
+            "",
+            body,
         )
         body = scheduling_body
         stamps = list(STAMP.finditer(raw_title + "\n" + scheduling_body))
@@ -153,10 +154,14 @@ def parse_org_file(path, timezone):
                 line,
                 anniversary[4],
                 {**props, "_source_key": props["_source_key"] + "/" + anniversary[4]},
-                ItemRequest(
-                    kind="anniversary",
+                EventCreateRequest(
+                    all_day=True,
+                    anniversary=True,
                     title=anniversary[4],
-                    start=date(year, month, day),
+                    start_time=date(year, month, day),
+                    calendar_id=props.get("CALENDAR", "primary"),
+                    location=props.get("LOCATION"),
+                    notes=json.loads(props.get("NOTES_JSON", "null")),
                     time_zone=props.get("TIMEZONE", timezone),
                 ),
                 [],
@@ -207,11 +212,13 @@ def parse_org_file(path, timezone):
             zone = props.get("TIMEZONE", timezone)
             stamp_text = raw_title + "\n" + scheduling_body
             is_task = state or "SCHEDULED:" in body or "DEADLINE:" in body
-            is_range = len(stamps) == 2 and stamp_text[stamps[0].end():stamps[1].start()].strip() == "--"
+            is_range = (
+                len(stamps) == 2 and stamp_text[stamps[0].end() : stamps[1].start()].strip() == "--"
+            )
             if is_task:
                 slots = []
                 for stamp in stamps:
-                    marker = re.search(r"(SCHEDULED|DEADLINE):\s*$", stamp_text[:stamp.start()])
+                    marker = re.search(r"(SCHEDULED|DEADLINE):\s*$", stamp_text[: stamp.start()])
                     slots.append(marker[1] if marker else "SCHEDULED")
                     if stamp["end"]:
                         raise ValueError("Org task time ranges are not supported")
@@ -258,9 +265,10 @@ def parse_org_file(path, timezone):
                     # Active task timestamps need not use the SCHEDULED keyword.
                     text_before_stamps = raw_title + "\n" + scheduling_body
                     bare = [
-                        stamp for stamp in stamps
+                        stamp
+                        for stamp in stamps
                         if not re.search(
-                            r"(?:SCHEDULED|DEADLINE):\s*$", text_before_stamps[:stamp.start()]
+                            r"(?:SCHEDULED|DEADLINE):\s*$", text_before_stamps[: stamp.start()]
                         )
                     ]
                     if bare:
@@ -274,32 +282,18 @@ def parse_org_file(path, timezone):
                     rrule=props.get("RRULE"),
                     state=state[1] if state else "TODO",
                 )
-            elif isinstance(start, date) and not isinstance(start, datetime):
-                kind = props.get("SCHEDULE_KIND") or (
-                    "anniversary" if repeat and repeat.endswith("y") else "all_day"
-                )
-                if kind not in {"all_day", "anniversary"}:
-                    raise ValueError("Date-only Org entries require all_day or anniversary kind")
-                record = ItemRequest(
-                    kind=kind,
-                    **common,
-                    start=start,
-                    end=end,
-                    repeat=repeat,
-                    rrule=props.get("RRULE"),
-                )
-            elif end is None:
-                record = ItemRequest(
-                    kind="point",
-                    **common,
-                    start=start,
-                    repeat=repeat,
-                    rrule=props.get("RRULE"),
-                )
             else:
+                all_day = type(start) is date
+                kind = props.get("SCHEDULE_KIND") or (
+                    "anniversary"
+                    if all_day and repeat and repeat.endswith("y") and not end
+                    else None
+                )
+                if all_day and kind not in {None, "all_day", "anniversary"}:
+                    raise ValueError("Invalid date-only Org kind")
                 # ++ on non-task standing event headings is calendar recurrence; task advancement is separate.
                 rule = props.get("RRULE")
-                if repeat:
+                if repeat and not all_day and end:
                     parts = re.fullmatch(r"(?:\+\+|\.\+|\+)(\d+)([dwmy])", repeat)
                     rule = (
                         rule
@@ -307,11 +301,19 @@ def parse_org_file(path, timezone):
                     )
                 record = EventCreateRequest(
                     **common,
+                    all_day=all_day,
+                    anniversary=kind == "anniversary",
+                    repeat=repeat,
+                    date_exclusions=json.loads(props.get("DATE_EXCLUSIONS", "[]")),
+                    properties=json.loads(props.get("PROPERTIES_JSON", "null")),
+                    uid=props.get("CALENDAR_UID"),
                     start_time=start,
                     end_time=end,
                     rrule=rule,
                     description=json.loads(props.get("DESCRIPTION_JSON", "null")),
-                    participants=[{"attendee": a} for a in json.loads(props.get("GUESTS_JSON", "[]"))],
+                    participants=[
+                        {"attendee": a} for a in json.loads(props.get("GUESTS_JSON", "[]"))
+                    ],
                     organizer=json.loads(props.get("ORGANIZER_JSON", "null")),
                 )
             excluded = [datetime.fromisoformat(s) for s in json.loads(props.get("EXCLUDED", "[]"))]
@@ -328,7 +330,44 @@ def parse_ics_file(path, timezone):
 
     raw = path.read_bytes()
     calendar = Calendar.from_ical(raw)
-    yield from convert_calendar(calendar, timezone, component_durations(raw))
+    for row in convert_calendar(calendar, timezone, component_durations(raw)):
+        line, title, props, record, excluded, modified = row
+        if (
+            isinstance(record, EventCreateRequest)
+            and record.kind != "timed"
+            and (excluded or modified)
+        ):
+            if (
+                modified
+                or not record.all_day
+                or any(type(day) is not date for day in excluded)
+                or len(set(excluded)) != len(excluded)
+            ):
+                yield line, title, props, ValueError("Unsupported recurrence exceptions"), [], []
+                continue
+            try:
+                record = EventCreateRequest.model_validate(
+                    {**record.model_dump(), "date_exclusions": sorted(excluded)}
+                )
+            except ValueError as error:
+                yield line, title, props, error, [], []
+                continue
+            row = line, title, props, record, [], []
+        if (
+            isinstance(record, (ItemRequest, EventCreateRequest))
+            and record.properties
+            and record.properties.status == "CANCELLED"
+        ):
+            yield (
+                line,
+                title,
+                props,
+                ValueError("Standalone cancelled VEVENTs cannot be imported"),
+                [],
+                [],
+            )
+        else:
+            yield row
 
 
 def convert_calendar(calendar, timezone, component_lengths):
@@ -346,15 +385,16 @@ def convert_calendar(calendar, timezone, component_lengths):
             bases.setdefault(uid, []).append(component)
 
     def convert(c):
-        if c.get("RDATE") is not None:
-            raise ValueError("ICS RDATE is not supported; additional occurrences would be lost")
-        if c.name == "VEVENT" and str(c.get("STATUS", "")).upper() == "CANCELLED":
-            raise ValueError("Standalone cancelled VEVENTs are not supported")
         start = c.decoded("DTSTART", None)
         end = c.decoded("DTEND", None)
         duration = durations[id(c)]
         if end is None and start is not None and duration is not None:
             end = duration_end(start, duration, timezone)
+        additions = c.get("RDATE", [])
+        if additions and not (
+            c.name == "VEVENT" and c.get("RRULE") and isinstance(start, datetime) and end
+        ):
+            raise ValueError("RDATE requires a timed series with an RRULE")
         zone = str(
             c.get("X-SCHEDULE-TIMEZONE")
             or getattr(start, "tzinfo", None)
@@ -363,7 +403,7 @@ def convert_calendar(calendar, timezone, component_lengths):
         )
         if zone in {"UTC+00:00", "tzutc()"}:
             zone = "UTC"
-        common = dict(
+        common: dict = dict(
             title=str(c.get("SUMMARY", "Untitled")),
             time_zone=zone,
             notes=str(c.get("DESCRIPTION", "")) or None,
@@ -393,37 +433,35 @@ def convert_calendar(calendar, timezone, component_lengths):
                 repeat=str(c.get("X-ORG-REPEAT")) if c.get("X-ORG-REPEAT") else None,
                 rrule=c.get("RRULE").to_ical().decode() if c.get("RRULE") else None,
             )
-        if isinstance(start, datetime) and end:
-            rule = c.get("RRULE")
-            # Recurrence identity is normalized separately in the master's zone.
-            component = c.copy()
-            component.pop("RECURRENCE-ID", None)
-            roster = from_event(component)
-            return EventCreateRequest(
-                **common,
-                description=str(c["X-SCHEDULE-DESCRIPTION"]) if "X-SCHEDULE-DESCRIPTION" in c else None,
-                start_time=start,
-                end_time=end,
-                rrule=rule.to_ical().decode() if rule else None,
-                uid=roster.uid, sequence=roster.sequence or 0, dtstamp=roster.dtstamp,
-                participants=roster.participants, organizer=roster.organizer,
-            )
-        return ItemRequest(
+        common["properties"] = read_properties(c)
+        common["description"] = (
+            str(c["X-SCHEDULE-DESCRIPTION"]) if "X-SCHEDULE-DESCRIPTION" in c else None
+        )
+        component = c.copy()
+        component.pop("RECURRENCE-ID", None)
+        roster = from_event(component)
+        groups = additions if isinstance(additions, list) else [additions]
+        rdates = [item.dt for group in groups for item in group.dts]
+        if any(not isinstance(t, datetime) or t.tzinfo is None for t in rdates):
+            raise ValueError("Expected timezone-aware RDATE instants")
+        return EventCreateRequest(
             **common,
-            kind=str(
-                c.get(
-                    "X-SCHEDULE-KIND",
-                    "point" if isinstance(start, datetime) else "all_day",
-                )
-            ),
+            uid=roster.uid,
+            sequence=roster.sequence or 0,
+            dtstamp=roster.dtstamp,
+            participants=roster.participants,
+            organizer=roster.organizer,
+            rdates=rdates or None,
+            all_day=type(start) is date,
+            anniversary=c.get("X-SCHEDULE-KIND") == "anniversary",
             repeat=str(c.get("X-ORG-REPEAT")) if c.get("X-ORG-REPEAT") else None,
             rrule=(
                 c.get("RRULE").to_ical().decode()
                 if c.get("RRULE") and str(c.get("X-SCHEDULE-DERIVED-RRULE", "")).upper() != "TRUE"
                 else None
             ),
-            start=start,
-            end=end,
+            start_time=start,
+            end_time=end,
         )
 
     for uid in dict.fromkeys([*bases, *exceptions]):
@@ -440,7 +478,14 @@ def convert_calendar(calendar, timezone, component_lengths):
         )
         if issue:
             for member in members:
-                yield 0, str(member.get("SUMMARY", "Untitled")), {"ID": uid}, ValueError(issue), [], []
+                yield (
+                    0,
+                    str(member.get("SUMMARY", "Untitled")),
+                    {"ID": uid},
+                    ValueError(issue),
+                    [],
+                    [],
+                )
             continue
         c = base_components[0]
         try:
@@ -451,7 +496,8 @@ def convert_calendar(calendar, timezone, component_lengths):
                     return value
                 return service.utc(
                     value.replace(tzinfo=ZoneInfo(record.time_zone))
-                    if value.tzinfo is None else value
+                    if value.tzinfo is None
+                    else value
                 )
 
             excluded = []
@@ -473,8 +519,13 @@ def convert_calendar(calendar, timezone, component_lengths):
                     excluded.append(identity)
                 else:
                     override = convert(ex)
+                    if override.properties is None:
+                        override.properties = record.properties
+                    if override.properties != record.properties:
+                        raise ValueError("Occurrence-specific properties are unsupported")
                     if isinstance(override, EventCreateRequest) and (
-                        override.participants != record.participants or override.organizer != record.organizer
+                        override.participants != record.participants
+                        or override.organizer != record.organizer
                     ):
                         raise ValueError("Occurrence-specific guest changes are unsupported")
                     modified.append(
@@ -538,14 +589,20 @@ async def plan_import(session, request):
         prior_ids = {}
         if request.format == "org":
             prefix = f"myorg:{path}:"
-            identities = (await session.execute(
-                select(SourceIdentity).where(SourceIdentity.source_path == str(path))
-            )).scalars().all()
+            identities = (
+                (
+                    await session.execute(
+                        select(SourceIdentity).where(SourceIdentity.source_path == str(path))
+                    )
+                )
+                .scalars()
+                .all()
+            )
             for identity in identities:
                 if identity.source_key.startswith(prefix):
                     heading = "/".join(
                         org_identity_heading(part)
-                        for part in identity.source_key[len(prefix):].split("/")
+                        for part in identity.source_key[len(prefix) :].split("/")
                     )
                     prior_ids.setdefault(heading, set()).add(identity.record_id)
         parser = parse_org_file if request.format == "org" else parse_ics_file
@@ -571,10 +628,15 @@ async def plan_import(session, request):
             explicit = props.get("EVENT_ID") or props.get("ID")
             previous = prior_ids.get(props.get("_source_key", title), set())
             if not explicit and len(previous) > 1:
-                records.append(ImportDecision(
-                    source=str(path), line=line, title=title, action="error",
-                    reason="Ambiguous previous source identity; add explicit Org IDs",
-                ))
+                records.append(
+                    ImportDecision(
+                        source=str(path),
+                        line=line,
+                        title=title,
+                        action="error",
+                        reason="Ambiguous previous source identity; add explicit Org IDs",
+                    )
+                )
                 continue
             try:
                 uid = UUID(explicit) if explicit else None
@@ -582,10 +644,17 @@ async def plan_import(session, request):
                 uid = uuid5(NAMESPACE_URL, "calendar-uid:" + explicit)
             if uid is None:
                 # Persisted source heading identity survives date/time edits; title changes require explicit IDs.
-                uid = next(iter(previous)) if previous else (
-                    identity.record_id if identity else uuid5(NAMESPACE_URL, source_key)
+                uid = (
+                    next(iter(previous))
+                    if previous
+                    else (identity.record_id if identity else uuid5(NAMESPACE_URL, source_key))
                 )
-                if isinstance(record, EventCreateRequest) and not previous and identity is None:
+                if (
+                    isinstance(record, EventCreateRequest)
+                    and not record.all_day
+                    and not previous
+                    and identity is None
+                ):
                     local = record.start_time.astimezone(ZoneInfo(record.time_zone))
                     legacy = uuid5(
                         NAMESPACE_URL,
@@ -612,9 +681,9 @@ async def plan_import(session, request):
             )
             day = anchor.date() if isinstance(anchor, datetime) else anchor
             repeating = (
-                record.rrule
+                record.rrule or record.repeat or record.anniversary
                 if isinstance(record, EventCreateRequest)
-                else record.repeat or record.rrule or record.kind == "anniversary"
+                else record.repeat or record.rrule
             )
             if day and (
                 (request.since and day < request.since and not repeating)
@@ -641,7 +710,7 @@ async def plan_import(session, request):
             if existing and previous_kind is None:
                 if isinstance(record, EventCreateRequest):
                     full = await service.get_event(session, uid)
-                    if record.uid is None:
+                    if record.uid is None or (request.format == "org" and record.uid == full.uid):
                         record.uid = full.uid
                         record.sequence = full.sequence
                     if record.dtstamp is None:
@@ -725,21 +794,26 @@ async def apply_import(session, plan):
             old_item = await session.get(ItemRecord, record.id)
             if old_item is not None:
                 await session.delete(old_item)
-            created_at = None
             if await session.get(Event, record.id) is not None:
-                created_at = (await service.get_event(session, record.id)).created_at
-                await service.delete_event(session, record.id)
+                if previous.uid != record.event.uid:
+                    raise ValueError("Cannot replace an existing event UID")
+                if previous.all_day != record.event.all_day and (
+                    previous.modified_instances
+                    or previous.excluded_dates
+                    or previous.rdates
+                    or previous.date_exclusions
+                ):
+                    raise ValueError("Cannot convert a series with exceptions")
+                previous.excluded_dates.clear()
+                previous.modified_instances.clear()
+                service.apply_fields(previous, record.event)
+                service.revise(previous)
+                await service.set_participants(session, previous, record.event.participants)
                 await session.flush()
-            await service.create_event(
-                session,
-                record.event,
-                event_id=record.id,
-                # Validate the final effective calendar after all replacements and
-                # exceptions are installed, not each intermediate base series.
-                allow_overlap=True,
-            )
-            if created_at is not None:
-                (await service.get_event(session, record.id)).created_at = created_at
+            else:
+                await service.create_event(
+                    session, record.event, event_id=record.id, allow_overlap=True
+                )
             for point in record.excluded:
                 session.add(ExcludedDate(event_id=record.id, excluded_date=service.stored(point)))
             for mod in record.modified:
@@ -772,7 +846,9 @@ async def apply_import(session, plan):
             )
             conflicts = await service.check_series_conflicts(session, event, request)
             if conflicts:
-                raise service.ApplicationError("conflict", "Scheduling conflict detected", conflicts)
+                raise service.ApplicationError(
+                    "conflict", "Scheduling conflict detected", conflicts
+                )
     source_id = hashlib.sha256(str(Path(plan.request.source).resolve()).encode()).hexdigest()[:16]
     row = await session.get(SourceRecord, source_id)
     if row is None:

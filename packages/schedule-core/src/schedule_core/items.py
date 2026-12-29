@@ -1,7 +1,7 @@
-"""Typed non-timed Org items; kept separate from timed-event persistence."""
+"""Task persistence, completion and shared Org repeat calculations."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -13,12 +13,15 @@ from sqlalchemy import Column, Text, select
 from sqlmodel import Field, SQLModel
 
 from schedule_core.calendar_service import ApplicationError
-from schedule_core.contracts import CalendarDate, Contract
+from schedule_core.contracts import CalendarDate, Contract, EventProperties
 from schedule_core.wall_time import require_existing_time
 
 
 class ItemRequest(Contract):
-    kind: Literal["task", "anniversary", "all_day", "point"]
+    excluded_dates: tuple[date, ...] = ()
+    description: str | None = None
+    properties: EventProperties | None = None
+    kind: Literal["task"]
     title: str = PydanticField(min_length=1)
     start: CalendarDate | None = None
     end: CalendarDate | None = None
@@ -33,6 +36,10 @@ class ItemRequest(Contract):
 
     @model_validator(mode="after")
     def valid_item(self):
+        if self.kind == "task" and (self.properties is not None or self.description is not None):
+            raise ValueError("Event properties are not task fields")
+        if self.excluded_dates:
+            raise ValueError("Date exclusions are not task fields")
         zone = ZoneInfo(self.time_zone)
         for name in ("start", "end", "deadline"):
             value = getattr(self, name)
@@ -45,12 +52,7 @@ class ItemRequest(Contract):
                 ):
                     raise ValueError(f"{name} is a nonexistent local time")
                 setattr(self, name, local)
-        if self.kind != "task" and self.start is None:
-            raise ValueError("start is required")
-        if self.kind == "point" and not isinstance(self.start, datetime):
-            raise ValueError("Point appointments require a date and time")
-        if self.kind in {"anniversary", "all_day"} and isinstance(self.start, datetime):
-            raise ValueError("All-day items and anniversaries require a date, not a time")
+
         if self.end is not None and self.start is not None and self.end <= self.start:
             raise ValueError("end must be after start")
         if self.repeat and not re.fullmatch(r"(?:\+\+|\.\+|\+)[1-9]\d*[dwmy]", self.repeat):
@@ -60,8 +62,6 @@ class ItemRequest(Contract):
                 int(v) <= 0 for v in re.findall(r"(?:INTERVAL|COUNT)=(-?\d+)", self.rrule.upper())
             ):
                 raise ValueError("Recurrence COUNT and INTERVAL must be positive")
-            from dateutil.rrule import rrulestr
-
             anchor = self.start or self.deadline
             if anchor is None:
                 raise ValueError("Recurrence needs a start or deadline")
@@ -70,7 +70,7 @@ class ItemRequest(Contract):
                 if isinstance(anchor, datetime)
                 else datetime.combine(anchor, datetime.min.time(), ZoneInfo(self.time_zone))
             )
-            rrulestr(self.rrule, dtstart=point)
+            item_rule(self, point)
         return self
 
 
@@ -194,6 +194,21 @@ async def complete(session, item_id, at=None, reopen=False):
     return item
 
 
+def item_rule(item, point: datetime):
+    from dateutil.rrule import rrulestr
+
+    rule = item.rrule
+    if not isinstance(item, ItemRequest) and item.all_day:
+        # RFC DATE UNTIL is inclusive in the calendar's wall date, not UTC midnight.
+        def utc_until(match):
+            day = datetime.strptime(match[1], "%Y%m%d").date()
+            last = datetime.combine(day, datetime.max.time(), point.tzinfo)
+            return "UNTIL=" + last.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+        rule = re.sub(r"\bUNTIL=(\d{8})(?=;|$)", utc_until, rule)
+    return rrulestr(rule, dtstart=point)
+
+
 def item_agenda(item, start, end):
     if item.state in {"DONE", "CANCELLED"}:
         return []
@@ -220,18 +235,14 @@ def item_agenda(item, start, end):
         return datetime.combine(value, datetime.min.time(), zone)
 
     point = as_dt(anchor)
-    duration = (
-        as_dt(item.end) - point
-        if item.end
-        else (timedelta(days=1) if item.kind == "all_day" else timedelta())
-    )
+    duration = as_dt(item.end) - point if item.end else timedelta()
     if item.rrule:
-        from dateutil.rrule import rrulestr
-
         result = []
-        for occurrence in rrulestr(item.rrule, dtstart=point).xafter(start - duration, inc=True):
+        for occurrence in item_rule(item, point).xafter(start - duration, inc=True):
             if occurrence >= end:
                 break
+            if occurrence.date() in item.excluded_dates:
+                continue
             if occurrence < start and occurrence + duration <= start:
                 continue
             require_existing_time(occurrence)
@@ -244,24 +255,8 @@ def item_agenda(item, start, end):
             if len(result) > 10000:
                 raise ValueError("Agenda exceeds 10000 occurrences")
         return result
-    repeat = item.repeat or ("+1y" if item.kind == "anniversary" else None)
-    result = []
-    while point < end:
-        if point >= start or point + duration > start:
-            require_existing_time(point)
-            result.append(
-                {
-                    **item.model_dump(mode="json"),
-                    "occurrence_start": point.isoformat(),
-                    "title": item.title.replace("%d", str(point.year - anchor.year))
-                    if item.kind == "anniversary"
-                    else item.title,
-                }
-            )
-        # Tasks show their next action once; completion owns repeat advancement.
-        if not repeat or item.kind == "task":
-            break
-        point = advance(point, repeat.replace("++", "+").replace(".+", "+"), point)
-        if len(result) > 10000:
-            raise ValueError("Agenda exceeds 10000 item occurrences")
-    return result
+    # Tasks show their next action once; completion owns repeat advancement.
+    if point < end and (point >= start or point + duration > start):
+        require_existing_time(point)
+        return [{**item.model_dump(mode="json"), "occurrence_start": point.isoformat()}]
+    return []

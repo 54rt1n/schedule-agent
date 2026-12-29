@@ -175,8 +175,12 @@ schedule backup restore /path/to/new-backup --apply
 
 A backup contains the database, settings, and a manifest describing the backup.
 Use it to restore all stored data; Org and ICS exports contain calendar records.
-Before upgrading an existing calendar, make a backup, then run
-`schedule db migrations upgrade --apply`.
+
+Schedule Agent requires SQLite schema 5. Neither startup nor backup restore
+upgrades older databases. Use `schedule doctor` to check the schema. For a
+schema-4 database only, follow the [offline conversion and restart procedure](packages/schedule-dav/DEVICE.md#offline-conversion-and-restart).
+The standalone `v4_to_v5.py input.db new.db` script is not bundled. Run it on
+a closed backup copy, never on the live database.
 
 ## Commands
 
@@ -193,7 +197,7 @@ Before upgrading an existing calendar, make a backup, then run
 | `schedule sources` | List imported sources and preview or apply a reimport |
 | `schedule init` / `status` / `doctor` | Create a calendar directory, show its settings, and check its database |
 | `schedule config` / `profiles` | Read or change settings; list and inspect Hermes profiles |
-| `schedule backup` / `db` | Back up, restore, check, and upgrade storage |
+| `schedule backup` | Create, inspect, and restore calendar backups |
 | `schedule schema` / `capabilities` | Show command input/output schemas and available operations |
 
 Use `schedule COMMAND --help` for flags and subcommands. The

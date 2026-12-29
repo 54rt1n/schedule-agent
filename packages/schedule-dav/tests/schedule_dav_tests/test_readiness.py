@@ -62,7 +62,7 @@ def alter(data, sql):
 
 @pytest.mark.asyncio
 async def test_cli_and_dav(profile):
-    check(profile, "current", 3)
+    check(profile, "current", 5)
     pin = database_id(profile / DB)
     calendar = await Binding.open(profile, pin, "primary")
     await calendar.engine.dispose()
@@ -70,14 +70,14 @@ async def test_cli_and_dav(profile):
     book = await BookBinding.open(profile, pin, [key])
     await book.engine.dispose()
     assert cli(profile, "doctor")["integrity"] == "ok"
-    assert cli(profile, "db", "migrations", "upgrade")["schema_version"] == 3
-    check(profile, "current", 3)
+    assert cli(profile, "db", "migrations", "upgrade")["schema_version"] == 5
+    check(profile, "current", 5)
 
 
 @pytest.mark.asyncio
 async def test_current_profile_survives_mcp_initialization(profile):
     data = profile
-    check(data, "current", 3)
+    check(data, "current", 5)
     worker = Path(__file__).with_name("mcp_worker.py")
     params = StdioServerParameters(
         command=sys.executable, args=["-I", str(worker), str(data)], cwd=data
@@ -95,7 +95,7 @@ async def test_current_profile_survives_mcp_initialization(profile):
             payload = json.loads(reply.content[0].text)
             assert payload["success"] is True
             assert payload["contacts"] == []
-    check(data, "current", 3)
+    check(data, "current", 5)
 
 
 def test_absent_empty_invalid_and_indirect(tmp_path):
@@ -117,37 +117,40 @@ def test_absent_empty_invalid_and_indirect(tmp_path):
     [
         ("PRAGMA user_version=0", "unversioned", 0),
         ("PRAGMA user_version=1", "incompatible", 1),
-        ("PRAGMA user_version=4", "newer", 4),
-        ("DROP TABLE schedule_source_identity", "incompatible", 3),
+        ("PRAGMA user_version=3", "incompatible", 3),
+        ("PRAGMA user_version=4", "incompatible", 4),
+        ("PRAGMA user_version=6", "newer", 6),
+        ("ALTER TABLE event DROP COLUMN properties", "incompatible", 5),
+        ("DROP TABLE schedule_source_identity", "incompatible", 5),
         (
             "DROP TABLE participant; CREATE TABLE participant(id CHAR(32) NOT NULL PRIMARY KEY, event_id CHAR(32) NOT NULL REFERENCES event, position INTEGER NOT NULL, contact_id CHAR(32) REFERENCES contact(id), attendee JSON)",
             "unknown",
-            3,
+            5,
         ),
         (
             "DROP TABLE participant; CREATE TABLE participant(id CHAR(32) NOT NULL PRIMARY KEY, event_id CHAR(32) NOT NULL, position INTEGER NOT NULL, contact_id CHAR(32) REFERENCES contact(id), attendee JSON)",
             "incompatible",
-            3,
+            5,
         ),
-        ("ALTER TABLE contact DROP COLUMN phone_label", "incompatible", 3),
-        ("DROP INDEX ix_contact_email", "incompatible", 3),
+        ("ALTER TABLE contact DROP COLUMN phone_label", "incompatible", 5),
+        ("DROP INDEX ix_contact_email", "incompatible", 5),
         (
             "DROP INDEX ix_contact_email;CREATE INDEX ix_contact_email ON contact(email)",
             "incompatible",
-            3,
+            5,
         ),
-        ("DROP TRIGGER contact_unique_email_update", "incompatible", 3),
+        ("DROP TRIGGER contact_unique_email_update", "incompatible", 5),
         (
             "DROP TRIGGER contact_unique_email_insert; CREATE TRIGGER contact_unique_email_insert AFTER INSERT ON contact BEGIN SELECT 1; END",
             "unknown",
-            3,
+            5,
         ),
-        ("CREATE TABLE alembic_version(version_num TEXT)", "unknown", 3),
-        ("CREATE TABLE dav_disposable_v2(calendar TEXT)", "unknown", 3),
+        ("CREATE TABLE alembic_version(version_num TEXT)", "unknown", 5),
+        ("CREATE TABLE dav_disposable_v2(calendar TEXT)", "unknown", 5),
         (
             "INSERT INTO participant VALUES ('abc','missing',0,NULL,json_object('address','mailto:private@example.org'))",
             "incompatible",
-            3,
+            5,
         ),
     ],
 )
@@ -159,7 +162,7 @@ def test_shapes(profile, sql, state, version):
 
 def test_missing_roster_revision(profile):
     alter(profile, "ALTER TABLE event DROP COLUMN dtstamp")
-    check(profile, "incompatible", 3)
+    check(profile, "incompatible", 5)
 
 
 def test_unrecognized_database(tmp_path):
@@ -172,10 +175,10 @@ def test_unrecognized_database(tmp_path):
 def test_wal_must_not_report_stale_schema(profile):
     with closing(sqlite3.connect(profile / DB)) as writer:
         writer.execute("PRAGMA journal_mode=WAL")
-        writer.execute("PRAGMA user_version=4")
+        writer.execute("PRAGMA user_version=6")
         assert (profile / (DB + "-wal")).stat().st_size > 0
         check(profile, "unknown", None)
-    check(profile, "newer", 4)
+    check(profile, "newer", 6)
 
 
 def test_rollback_journal(profile):

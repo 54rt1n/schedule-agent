@@ -32,7 +32,7 @@ def test_prepare_new_only(tmp_path: Path):
     assert cli(data, "status")["timezone"] == "America/Chicago"
     db = data / "schedule-agent.db"
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT calendar FROM dav_disposable_v2").fetchall() == [("lab",)]
+        assert conn.execute("SELECT calendar FROM dav_collection").fetchall() == [("lab",)]
     before = db.read_bytes()
     alias = tmp_path / "alias"
     alias.symlink_to(data, target_is_directory=True)

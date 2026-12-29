@@ -18,6 +18,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql.compiler import DDLCompiler
 
 from .db.contact_schema import email_guards
+from .db.dav_schema import DAV_SCHEMA
 from .db.models import A2ATask, Contact, Event, ExcludedDate, ModifiedInstance, Participant
 from .items import CalendarRecord, ItemRecord, SourceIdentity, SourceRecord
 from .storage import SCHEMA_VERSION
@@ -68,7 +69,7 @@ def _guards(objects: Objects, version: int) -> Inspection | None:
 
 
 def require_current(
-    connection: Connection, *, extension: Mapping[tuple[str, str], str] | None = None
+    connection: Connection, *, extension: Mapping[tuple[str, str], str] | None = DAV_SCHEMA
 ) -> None:
     """Metadata only, on the caller's actual SQLite transaction (including run_sync)."""
     report = transaction_schema(connection, extension=extension)
@@ -77,7 +78,7 @@ def require_current(
 
 
 def transaction_schema(
-    connection: Connection, *, extension: Mapping[tuple[str, str], str] | None = None
+    connection: Connection, *, extension: Mapping[tuple[str, str], str] | None = DAV_SCHEMA
 ) -> Inspection:
     driver = connection.connection.driver_connection
     if connection.dialect.name != "sqlite" or driver is None or not driver.in_transaction:
@@ -107,7 +108,7 @@ def _inspect(db: sqlite3.Connection) -> Inspection:
 
 
 def _classify(
-    execute: Execute, extension: Mapping[tuple[str, str], str] | None = None
+    execute: Execute, extension: Mapping[tuple[str, str], str] | None = DAV_SCHEMA
 ) -> Inspection:
     version = execute("PRAGMA main.user_version").fetchone()[0]
     if version > SCHEMA_VERSION:

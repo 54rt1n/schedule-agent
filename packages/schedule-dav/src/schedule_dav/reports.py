@@ -3,9 +3,9 @@
 import re
 from datetime import UTC, datetime, timedelta
 
-from schedule_core.calendar_service import occurrences, utc
+from schedule_core.calendar_service import anchor as event_anchor
+from schedule_core.calendar_service import detail, occurrences
 from schedule_core.db.models.event import Event
-from schedule_core.items import ItemDetail, item_agenda
 from xandikos import caldav, davcommon, webdav
 
 DAV = "{DAV:}"
@@ -51,13 +51,10 @@ def window(node) -> tuple[datetime | None, datetime | None]:
     return start, end
 
 
-def matches(row: Event | ItemDetail, start: datetime | None, end: datetime | None) -> bool:
+def matches(row: Event, start: datetime | None, end: datetime | None) -> bool:
     if start is None and end is None:
         return True
-    if isinstance(row, ItemDetail) and row.kind == "anniversary" and not row.end:
-        # DATE events occupy the whole day, not only Core's agenda marker at midnight.
-        row = row.model_copy(update={"end": row.start + timedelta(days=1)})
-    expand = occurrences if isinstance(row, Event) else item_agenda
+    expand = occurrences
     lower = start or datetime(2, 1, 1, tzinfo=UTC)
     if end is not None:
         return bool(expand(row, lower, end))
@@ -67,7 +64,7 @@ def matches(row: Event | ItemDetail, start: datetime | None, end: datetime | Non
     upper = datetime.max.replace(tzinfo=UTC)
     # A future master may be far beyond the cutoff. Include its first day in
     # the probe (and still check earlier overrides using the original lower bound).
-    anchor = utc(row.start_time) if isinstance(row, Event) else row.start
+    anchor = event_anchor(detail(row))
     probe = max(lower, anchor) if isinstance(anchor, datetime) else lower
     for span in (timedelta(days=1), timedelta(days=366)):
         if probe < upper - span and expand(row, lower, probe + span):

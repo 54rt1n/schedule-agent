@@ -19,18 +19,16 @@ profile or changes its `profile show` output contract.
 
 ## Typed requests and results
 
-`schedule_core.resource_contracts` defines event variants, tasks and schedule queries;
-`schedule_core.contracts` supplies contact and timed event contracts;
+`schedule_core.resource_contracts` defines one event input, tasks and schedule queries;
+`schedule_core.contracts` supplies contact and event contracts;
 `schedule_core.commands` is their shared execution registry. CLI and twelve MCP tools
 use these contracts, and MCP schemas are generated from the request models.
-Unknown fields are rejected. Patch omission means unchanged; explicit null clears
-nullable fields. Merged events must have valid timezones, positive durations and
-parseable recurrence rules. Errors expose `problem.code`, `message`, and field
-issues; successful records serialize offset-bearing timestamps.
+Unknown fields are rejected. Omitted patch fields normally stay unchanged;
+changing `all_day` resets an omitted end. Explicit null clears nullable fields.
+Errors expose `problem.code`, `message`, and field issues.
 
 Interchange uses `ImportRequest`, `ImportPlan`, `ImportResult`, `ExportRequest`, and
-`ExportResult`. Calendar items have separate typed task, anniversary, all-day and
-point-in-time semantics; a missing end time never invents a duration. Additional
+`ExportResult`. Tasks are separate from events. Additional
 reporting contracts are in `surface.py`. `schema` lists the exposed schemas;
 `--help` is the command/flag reference. `capabilities` lists schema-bearing operations
 and supported formats. These do not imply every transport exposes every operation.
@@ -75,15 +73,19 @@ schedule --profile default events update EVENT-ID \
   --organizer '{"address":"mailto:host@example.com","cn":"Host"}'
 ```
 
-Events accept `--title`, `--kind` (create), `--start`, `--end`, `--timezone`,
+Events accept `--title`, `--kind` (create), `--all-day`/`--no-all-day`, `--start`, `--end`, `--timezone`,
 `--calendar`, `--location`, `--notes`, `--description`, `--rrule`, `--repeat`, and
 `--participants` (one JSON array) and `--organizer` (one JSON object or `null`).
-The array replaces the whole roster. Omit it to keep existing entries. Each entry
-needs a private `contact_id` from this profile, a public `attendee`, or both.
-Addresses are explicit `mailto:` snapshots, not contact lookups. See
+The array replaces the whole roster. Omit it to keep existing entries.
+Use `{"contact":"Alex Smith"}` or `{"contact":"alex@example.org"}` to link an
+existing person privately. Exact names ignore case; email lookup includes secondary
+addresses. Missing or ambiguous contacts reject the entire change. `contact_id`
+remains available instead of `contact`. To find linked events, use
+`events list --definitions --participant "contact:Alex Smith"`.
+A public `attendee` can appear alone or alongside the link. Its `mailto:` address
+does not create a link. See
 [contact policy](contact-model.md) for unlinking. No invitations are sent.
-Descriptions, rosters and organizers belong to timed events; Org repeaters belong to non-timed events.
-On update, start/end flags apply to the stored event type. Tasks accept `--title`,
+Tasks accept `--title`,
 `--scheduled` (alias `--start`), `--deadline`, `--timezone`, `--calendar`,
 `--location`, `--notes`, `--repeat`, and `--state`. Contacts accept `--name`,
 `--email`, `--phone`, and `--notes`. Calendars use `--id` and `--name` on create,
@@ -92,23 +94,62 @@ and `--name` on update. Conflict checks accept the timed-event field flags too.
 Use repeated `--clear FIELD` on updates to clear optional values. For tasks,
 `--clear scheduled` clears the scheduled date; for events, `--clear participants`
 empties the participant list. Setting and clearing the same field is an error.
-Absent flags leave existing values unchanged. Dates/times without offsets use the
+Timestamps without offsets use the
 record's timezone (or the configured timezone on create).
+
+### Event dates and times
+
+`kind` describes the result, not a separate record. CLI `--start` and `--end`
+map to `start_time` and `end_time` in JSON. Use matching endpoint types:
+
+| `all_day` | Start | End |
+|---|---|---|
+| `false` (default) | Date and time | Later timestamp for an interval; omit for a point |
+| `true` | Calendar date | Exclusive later date; omit for one day |
+
+An anniversary also sets `anniversary: true`, has no end and repeats yearly.
+To change an ordinary event in place, supply a new start and any desired end.
+These updates keep the same ID and UID; the first covers January 8 and 9:
+
+```sh
+schedule --profile default events update EVENT-ID --all-day --start 2031-01-08 --end 2031-01-10
+schedule --profile default events update EVENT-ID --no-all-day \
+  --start 2031-01-08T10:00:00-06:00 --end 2031-01-08T11:00:00-06:00
+```
+
+Toggle only the whole definition, not an anniversary or a series with date
+exclusions, timed skips, moves or RDATE inclusions. Only timed intervals
+support occurrence/future edits and deletes. Date exclusions must be RRULE
+members; date rules cannot use time-of-day filters or a timestamp UNTIL.
+
+All events share a roster, organizer, `description` and `properties`. Use `--data` or MCP for
+`properties` (client `created` timestamp, status, transparency, visibility, priority and DISPLAY alarms),
+timed-series `rdates` and all-day series `date_exclusions`. Read the definition
+first: a supplied `properties` object replaces the whole value. Alarm text is
+visible over DAV; on primary DAV-created records so is `description`. Keep
+private text in `notes` and [review exports before sharing](scheduling-model.md#calendar-field-visibility).
+
+`properties.created` is the public iCalendar CREATED instant, not the server's
+`created_at` audit time. Timed definitions (`events list --definitions`, `events get`,
+MCP `query_schedule` with `view="definitions"`) return read-only `excluded_dates`:
+sorted UTC original starts of stored cancellations, not moves or date-only values.
+Use occurrence operations rather than patching this list on timed events.
 
 Occurrence identity is `(series_id, original_start)`. A moved occurrence keeps that
 identity. Future-scope edits split the series, preserving the remaining COUNT,
 cancellations and moved instances. Future exceptions retain their original dates
-and overrides under the replacement series ID.
+and overrides under the replacement series ID. Series with explicit RDATE
+inclusions cannot be split or truncated this way.
 Updates/deletes carrying an occurrence timestamp require explicit occurrence or
 future scope; series scope rejects an occurrence timestamp.
-Changing a recurrence anchor/rule on a series with exceptions is rejected until
+Changing a timed recurrence anchor, rule or inclusions with exceptions is rejected until
 those exceptions are restored; this prevents guessing how to remap them.
-Descriptions, participants and calendar membership belong to the series;
+Descriptions, properties, participants, organizer and calendar membership belong to the series;
 occurrence-scope attempts to change them are rejected. Restoring an occurrence
 checks for conflicts before removing its cancellation or override. Occurrence
 queries filter the effective title and location, including overrides.
 
-Ordinary timed-event creation and updates reject overlaps. Recurring writes check a 366-day
+Ordinary timed-event conflict checks exclude transparent and cancelled events. Recurring writes check a 366-day
 horizon, capped at 10,000 proposed occurrences. This is not an infinite guarantee.
 `conflicts check --data @event.json --through TIME` allows an explicit bounded check.
 `availability busy` returns merged timed-event intervals; `availability slots` accepts
@@ -125,13 +166,7 @@ Generated recurrence times follow the same rule: a nonexistent local time produc
 an explicit validation error rather than moving the appointment. Timed-series writes
 check this within their conflict horizon; an imported series or later query window
 can still encounter a gap and report it. Definitions remain available for correction.
-The overlapping `items`, `anniversaries` and `tasks reopen` commands are removed.
-Events use `kind: timed|point|all_day|anniversary`; omitted kind in CLI create means
-timed. Timed events use start_time/end_time, points use start, and date-only variants
-use start (plus optional exclusive end for all-day). Point appointments have no end.
-Occurrence/future modification and deletion remain supported for timed series;
-non-timed variants currently support series edits/deletes and reject scoped changes.
-Participants and descriptions currently belong to timed event contracts.
+
 `calendars` supports list/get/create/update/delete; nonempty calendars cannot be deleted.
 Contacts additionally support JSON/CSV import preview/apply and export.
 
@@ -154,8 +189,7 @@ and diagnostic. Preview distinguishes create/update/unchanged; a saved plan is
 rejected if its source files or calendar state change. Apply is a single transaction.
 Source reconciliation does not infer deletions and is not background synchronization.
 Plans and source registrations store absolute paths, so reconciliation is independent
-of the current directory. Changing an imported record between a point appointment
-and a timed event replaces its representation while retaining its identity.
+of the current directory. Points and timed intervals use the same event identity.
 
 Supported Org forms include timed body/heading timestamps, overnight ranges ending
 at 24:00, multi-day ranges, date-only entries, start-only appointments, scheduled
@@ -185,19 +219,19 @@ whose month/year recurrence skips invalid dates rather than clamping to month en
 
 Org `ID`/`EVENT_ID` and ICS UID are authoritative identities. ID-less Org uses the
 source path and heading ancestry; moving/renaming those headings can require an
-explicit ID to avoid creating another record. Existing records imported by the
-previous CLI's deterministic title/date identity are recognized. Exact duplicate
+explicit ID to avoid creating another record. Exact duplicate
 source identities are rejected rather than merged ambiguously. Source Org files
 are never rewritten. Keep the generated IDs for durable edits across reimports.
 Heading timestamps do not participate in source identity. Existing timestamp-bearing
 registrations are reused only when they identify one record; ambiguous matches
 require explicit Org IDs.
 
-Non-timed recurrence exceptions (for example, EXDATE on an all-day series) are
-reported as unsupported; `--on-unsupported skip` skips the whole affected record.
-They are never imported with their cancellations silently discarded.
+ICS import accepts distinct DATE exclusions on all-day rules, not moved
+all-day instances or point exceptions. `--on-unsupported skip` skips the
+whole affected record.
 ICS imports also report duplicate or missing UIDs, recurrence updates without a
-base component, standalone cancelled events, and RDATE-based entries as unsupported.
+base component and standalone cancelled events as unsupported. RDATE requires
+a timed RRULE and zone-aware whole-second instants at or after DTSTART, not periods.
 Duplicate recurrence overrides for the same original instant are also rejected
 through the whole-series error/skip policy.
 RECURRENCE-ID RANGE overrides are also unsupported; the entire affected series
@@ -239,7 +273,7 @@ Equivalent timestamps with different UTC offsets count as the same instant.
 schedule --profile default config show
 schedule --profile default config set --timezone America/Chicago
 schedule --profile default doctor
-schedule --profile default db migrations status
+
 schedule --profile default backup create /path/to/new-backup-directory
 
 schedule --profile default backup inspect /path/to/backup-directory
@@ -247,9 +281,9 @@ schedule --profile default backup restore /path/to/backup-directory       # prev
 schedule --profile default backup restore /path/to/backup-directory --apply
 ```
 
-`init` creates a fresh current profile (SQLite schema 3). Existing profiles must
-already match the current schema. No in-place upgrade is provided. Use `doctor`
-to inspect an incompatible profile without opening it for writes.
+`init` creates SQLite schema 5. Only the current schema is supported; there
+is no backward compatibility or built-in upgrade. Use `doctor` to inspect a
+profile. See [offline conversion and restart](../packages/schedule-dav/DEVICE.md#offline-conversion-and-restart).
 Backup uses SQLite's online backup API and stores configuration plus a manifest in
 a new directory. Restore validates integrity and supported schema first. Core
 SQLite is canonical; exports and agenda results are derived views. CLI processes
@@ -265,13 +299,9 @@ owning profile timezone. Filters include resource, ID, event kind, title, calend
 location, participant and task state/scheduled/due_before. Task-specific filters do
 not return events. Agenda/CLI JSON retains nullable fields consistently.
 
-MCP event creation takes `{event: {kind: ..., ...}}`; CLI `events create --data`
+MCP event creation takes `{"event":{"title":"Away","all_day":true,"start_time":"2031-01-08"}}`; CLI `events create --data`
 takes the inner event object. Updates use `{id, patch}` and deletes `{id}`;
 event update/delete also accept scope and occurrence. Completion uses
 `{id, completed_at?}`. Contact queries use id/name/email. Old event_id/contact_id,
 update_data and name_contains argument shapes are replaced, not silently accepted.
-CLI get/list and agenda are adapters over the same query implementation. The public
-registry no longer exposes competing timed-only event get/list operations.
-
-The physical SQLite tables and IDs remain unchanged. Existing imported task/item
-rows are read through resource adapters; no live data rewrite is required.
+CLI get/list and agenda use the same query implementation.

@@ -43,7 +43,14 @@ def main() -> None:
         action="store_true",
         help="Direct TLS only; requires the disposable test schema",
     )
+    parser.add_argument(
+        "--calendar-writes", action="store_true", help="Conditional primary calendar writes"
+    )
     args = parser.parse_args()
+    if args.calendar_writes and (
+        args.calendar != "primary" or args.disposable_writes or args.contact_id
+    ):
+        parser.error("Calendar writes require primary only")
     if args.calendar is None and not args.contact_id:
         parser.error("Select --calendar or at least one --contact-id")
     if args.contact_id and args.disposable_writes:
@@ -74,6 +81,7 @@ def main() -> None:
                     args.database_id,
                     args.calendar,
                     disposable_writes=args.disposable_writes,
+                    calendar_writes=args.calendar_writes,
                 )
             if args.contact_id:
                 book = await BookBinding.open(args.data_dir, args.database_id, args.contact_id)

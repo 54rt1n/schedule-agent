@@ -4,7 +4,6 @@ from hashlib import sha256
 
 from schedule_core.contracts import ContactDetail
 from schedule_core.db.models.event import Event
-from schedule_core.items import ItemDetail
 from xandikos import caldav, carddav, webdav
 
 from . import cards
@@ -32,9 +31,9 @@ class Object(webdav.Resource):
 
 
 class CalendarObject(Object):
-    def __init__(self, event: Event | ItemDetail | External, *, omit_notes: bool = False) -> None:
+    def __init__(self, event: Event | External, *, omit_notes: bool = False) -> None:
         self.row = event.row if isinstance(event, External) else event
-        self.uid = event.uid if isinstance(event, (External, Event)) else str(event.id)
+        self.uid = event.uid
         self.instance = str(event.row.id) if isinstance(event, External) else None
         super().__init__(encode(event, omit_notes=omit_notes))
 
@@ -88,7 +87,7 @@ class AddressBook(Members, carddav.Addressbook):
 
 class Collection(Members, caldav.Calendar):
     def __init__(
-        self, name: str, events: list[Event | ItemDetail | External], *, omit_notes: bool = False
+        self, name: str, events: list[Event | External], *, omit_notes: bool = False
     ) -> None:
         self.name = name
         self.resources = {
@@ -139,6 +138,6 @@ class Backend(webdav.Backend):
 
 class Reader(Backend):
     def __init__(
-        self, calendar: str, events: list[Event | ItemDetail | External], *, mount: Mount = Mount()
+        self, calendar: str, events: list[Event | External], *, mount: Mount = Mount()
     ) -> None:
         super().__init__([Collection(calendar, events)], mount)

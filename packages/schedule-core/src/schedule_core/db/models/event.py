@@ -3,7 +3,7 @@
 
 """Models for the Event."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from sqlalchemy import JSON, Column, DateTime
 from sqlmodel import Field, Relationship, SQLModel
 import uuid
@@ -15,8 +15,23 @@ class EventBase(SQLModel):
     """Base model for event data (shared properties)."""
 
     title: str = Field(index=True)
-    start_time: datetime = Field(sa_column=Column(DateTime, index=True, nullable=False))
-    end_time: datetime = Field(sa_column=Column(DateTime, index=True, nullable=False))
+    all_day: bool = False
+    start_date: date | None = None
+    end_date: date | None = None
+    start_time: datetime | None = Field(default=None, index=True)
+    end_time: datetime | None = Field(default=None, index=True)
+    anniversary: bool = False
+    repeat: str | None = None
+    date_exclusions: list[str] | None = Field(
+        default=None, sa_column=Column(JSON(none_as_null=True))
+    )
+
+    @property
+    def kind(self) -> str:
+        if self.all_day:
+            return "anniversary" if self.anniversary else "all_day"
+        return "point" if self.end_time is None else "timed"
+
     time_zone: str = Field(default="UTC")
     location: str | None = Field(default=None)
     notes: str | None = Field(default=None)
@@ -37,6 +52,8 @@ class Event(EventBase, table=True):
         default_factory=lambda: datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     )
     organizer: dict | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    properties: dict | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
+    rdates: list[str] | None = Field(default=None, sa_column=Column(JSON(none_as_null=True)))
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC).replace(tzinfo=None),
         sa_column=Column(DateTime, nullable=False),

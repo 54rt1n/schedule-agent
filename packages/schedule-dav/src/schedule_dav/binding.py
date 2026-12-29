@@ -14,14 +14,13 @@ from schedule_core.calendar_service import event_statement
 from schedule_core.contracts import CalendarConfig
 from schedule_core.db.models.event import Event
 from schedule_core.db.service import enforce_sqlite_keys
-from schedule_core.items import CalendarRecord, ItemDetail, ItemRecord
+from schedule_core.items import CalendarRecord
 from schedule_core.readiness import require_current
-from sqlalchemy import URL, select, text
+from sqlalchemy import URL, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from .identity import External, identities
-from .lab_schema import LAB_SCHEMA
 
 
 def database_id(path: Path) -> str:
@@ -73,7 +72,7 @@ async def verify_database(session: AsyncSession, database: Path, identity: str) 
     ):
         raise ValueError("Database replaced")
     connection = await session.connection()
-    await connection.run_sync(require_current, extension=LAB_SCHEMA)
+    await connection.run_sync(require_current)
     if database.resolve() != database or database_id(database) != identity:
         raise ValueError("Database replaced")
 
@@ -98,11 +97,26 @@ class Binding:
     timezone: str
     engine: AsyncEngine
     disposable_writes: bool = False
+    calendar_writes: bool = False
+
+    @property
+    def writable(self) -> bool:
+        return self.disposable_writes or self.calendar_writes
 
     @classmethod
     async def open(
-        cls, data: Path, identity: str, calendar: str, *, disposable_writes: bool = False
+        cls,
+        data: Path,
+        identity: str,
+        calendar: str,
+        *,
+        disposable_writes: bool = False,
+        calendar_writes: bool = False,
     ) -> "Binding":
+        if disposable_writes and (calendar_writes or calendar == "primary"):
+            raise ValueError("Invalid disposable calendar")
+        if calendar_writes and calendar != "primary":
+            raise ValueError("Calendar writes require primary")
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", calendar):
             raise ValueError("One calendar ID required")
         try:
@@ -115,8 +129,9 @@ class Binding:
             identity,
             calendar,
             zone,
-            profile_engine(db, writable=disposable_writes),
+            profile_engine(db, writable=disposable_writes or calendar_writes),
             disposable_writes,
+            calendar_writes,
         )
         try:
             async with initial_snapshot(binding.engine) as session:
@@ -130,22 +145,20 @@ class Binding:
             ) from None
         return binding
 
-    async def snapshot(self, name: str | UUID | None = None) -> list[Event | ItemDetail | External]:
+    async def snapshot(self, name: str | UUID | None = None) -> list[Event | External]:
         """One read transaction, before handing off to synchronous DAV lookup."""
         async with AsyncSession(self.engine) as session:
             await session.execute(text("BEGIN"))
             return await self.load(session, f"{name}.ics" if isinstance(name, UUID) else name)
 
-    async def load(
-        self, session: AsyncSession, name: str | None = None
-    ) -> list[Event | ItemDetail | External]:
+    async def load(self, session: AsyncSession, name: str | None = None) -> list[Event | External]:
         """Resolve hrefs inside the same snapshot as the actual rows."""
         await verify_database(session, self.database, self.identity)
         record = await session.get(CalendarRecord, self.calendar)
         if record is None and self.calendar != "primary":
             raise ValueError("Unknown calendar")
-        mapping = await identities(session, self.calendar, required=self.disposable_writes)
-        items = select(ItemRecord).where(ItemRecord.kind != "task")
+        mapping = await identities(session, self.calendar, required=self.writable)
+
         query = event_statement().where(
             Event.calendar_id == self.calendar, Event.deleted.is_(False)
         )
@@ -159,15 +172,8 @@ class Binding:
                 if name != f"{record_id}.ics" or record_id in mapping:
                     return []
             query = query.where(Event.id == record_id)
-            items = items.where(ItemRecord.id == record_id)
-        rows: list[Event | ItemDetail | External] = [
+        rows: list[Event | External] = [
             External(row, *mapping[row.id]) if row.id in mapping else row
             for row in await session.scalars(query)
         ]
-        for item in await session.scalars(items):
-            value = ItemDetail.model_validate_json(item.body)
-            if value.id != item.id or value.kind != item.kind:
-                raise ValueError("Inconsistent item identity")
-            if value.calendar_id == self.calendar:
-                rows.append(External(value, *mapping[value.id]) if value.id in mapping else value)
         return rows

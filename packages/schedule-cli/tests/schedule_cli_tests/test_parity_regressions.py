@@ -33,6 +33,21 @@ def at(day, hour=9):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["point", "task"])
 async def test_org_roundtrip_keeps_item_instants(db, tmp_path, kind):
+    if kind == "point":
+        point = await service.create_event(
+            db,
+            EventCreateRequest(
+                title="Local appointment", start_time=at(7, 15), time_zone="America/Chicago"
+            ),
+        )
+        path = tmp_path / "point.org"
+        path.write_text((await export_calendar(db, ExportRequest(format="org"))).content)
+        plan = await plan_import(db, ImportRequest(source=str(path)))
+        assert plan.records[0].event.start_time == point.start_time
+        assert plan.records[0].event.end_time is None
+        await apply_import(db, plan)
+        assert service.detail(await service.get_event(db, point.id)).start_time == point.start_time
+        return
     item = await item_write(
         db,
         ItemRequest(
@@ -53,8 +68,8 @@ async def test_org_roundtrip_keeps_item_instants(db, tmp_path, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("policy", "action"), [("error", "error"), ("skip", "skip")])
-async def test_non_timed_exclusions_are_not_silently_lost(db, tmp_path, policy, action):
+@pytest.mark.parametrize("policy", ["error", "skip"])
+async def test_non_timed_exclusions_are_not_silently_lost(db, tmp_path, policy):
     path = tmp_path / "excluded.ics"
     path.write_text(
         "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:excluded\n"
@@ -70,13 +85,14 @@ async def test_non_timed_exclusions_are_not_silently_lost(db, tmp_path, policy, 
             on_unsupported=policy,
         ),
     )
-    assert plan.records[0].action == action
-    assert "exception" in plan.records[0].reason.lower()
-    if policy == "error":
-        with pytest.raises(ValueError, match="Import has errors"):
-            await apply_import(db, plan)
-    else:
-        await apply_import(db, plan)
+    assert plan.records[0].action == "create"
+    await apply_import(db, plan)
+    row = await service.get_event(db, plan.records[0].id)
+    assert service.definition(row).excluded_dates == (date(2030, 1, 8),)
+    assert [o.start_time for o in service.occurrences(row, at(7, 0), at(10, 0))] == [
+        date(2030, 1, 7),
+        date(2030, 1, 9),
+    ]
     assert await item_list(db) == []
 
 

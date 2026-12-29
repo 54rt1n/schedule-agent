@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from schedule_core import calendar_service as service
 from schedule_core import resource_contracts as resources_dto
 from schedule_core import resources
-from schedule_core.participation import Participation
 from schedule_core.contracts import (
     ContactCreateRequest,
     ContactPatchRequest,
@@ -34,7 +33,7 @@ class ContactUpdateRequest(ContactGetRequest):
 
 
 class ParticipantsRequest(ContactGetRequest):
-    participants: tuple[Participation, ...]
+    participants: tuple[resources_dto.ParticipantInput, ...]
 
 
 @dataclass(frozen=True)

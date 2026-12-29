@@ -61,7 +61,9 @@ def add_input_flags(parser, group, action):
         if field == "time_zone":
             options["help"] = "IANA timezone, such as America/Chicago"
         if field == "participants":
-            options.update(type=json.loads, help="JSON array of {contact_id?, attendee?}; replaces roster")
+            options.update(
+                type=json.loads, help="JSON array of {contact_id?, attendee?}; replaces roster"
+            )
         if field == "organizer":
             options.update(type=json.loads, help="Public calendar address object or null")
         if field in {"emails", "phones"}:
@@ -72,6 +74,13 @@ def add_input_flags(parser, group, action):
         if field == "state":
             options["choices"] = ["TODO", "BLOCKED"] + (["CANCELLED"] if action == "update" else [])
         parser.add_argument(*flags, **options)
+    if group == "events":
+        parser.add_argument(
+            "--all-day",
+            dest="input_all_day",
+            action=argparse.BooleanOptionalAction,
+            default=argparse.SUPPRESS,
+        )
     if group == "events" and action == "create":
         parser.add_argument(
             "--kind",
@@ -88,7 +97,7 @@ def add_input_flags(parser, group, action):
         )
 
 
-def input_payload(args, *, event_kind="timed"):
+def input_payload(args):
     values = {
         key.removeprefix("input_"): value
         for key, value in vars(args).items()
@@ -106,8 +115,7 @@ def input_payload(args, *, event_kind="timed"):
         if field in values:
             raise ValueError(f"Cannot set and clear {name} together")
         values[field] = [] if name == "participants" else None
-    kind = values.get("kind", event_kind)
-    if args.command in {"events", "conflicts"} and kind == "timed":
+    if args.command in {"events", "conflicts"}:
         for field in ("start", "end"):
             if field in values:
                 values[field + "_time"] = values.pop(field)

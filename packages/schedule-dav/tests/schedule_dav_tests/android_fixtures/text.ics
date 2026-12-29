@@ -1,0 +1,18 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Synthetic//Calendar Lab//EN
+BEGIN:VEVENT
+UID:text@example.org
+DTSTAMP:20260101T000000Z
+DTSTART:20260203T230000Z
+DTEND:20260204T003000Z
+SUMMARY:Café\, tea\; notes \\ draft
+LOCATION:Hall B\, north\; étage 2
+DESCRIPTION:First line\nSecond line with a long list of supplies: paper\,
+  pencils\, and 彩色 ink.
+STATUS:TENTATIVE
+CLASS:PRIVATE
+TRANSP:TRANSPARENT
+SEQUENCE:3
+END:VEVENT
+END:VCALENDAR

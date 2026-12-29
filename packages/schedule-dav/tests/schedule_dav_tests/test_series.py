@@ -166,7 +166,7 @@ def test_item_roundtrips_and_task_separation(tmp_path):
     assert stay.decoded("DTSTART") == date(2030, 3, 9)
     assert stay.decoded("DTEND") == date(2030, 3, 12)
     assert record.kind == "all_day"
-    assert record.end == date(2030, 3, 12)
+    assert record.all_day and record.end_time == date(2030, 3, 12)
     _, (yearly,), record, _, _ = decode(tmp_path, resources, ann)
     assert record.kind == "anniversary"
     assert yearly["RRULE"]["FREQ"] == ["YEARLY"]
@@ -175,5 +175,6 @@ def test_item_roundtrips_and_task_separation(tmp_path):
     assert "DTEND" not in appt
     assert record.kind == "point"
     assert record.repeat == "+1w"
-    assert record.start.astimezone(UTC) == datetime(2030, 3, 10, 15, 30, tzinfo=UTC)
+    assert record.end_time is None
+    assert record.start_time.astimezone(UTC) == datetime(2030, 3, 10, 15, 30, tzinfo=UTC)
     assert str(cal.walk("VTIMEZONE")[0]["TZID"]) == ZONE

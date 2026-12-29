@@ -8,6 +8,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
+from pydantic import EmailStr, TypeAdapter
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
 from sqlmodel import col as sql_column
@@ -26,8 +27,8 @@ from schedule_core.db.models import (
     ModifiedInstance,
     Participant,
 )
-from schedule_core.wall_time import require_existing_time
 from schedule_core.participation import Participation, Roster
+from schedule_core.wall_time import require_existing_time
 
 
 class ApplicationError(Exception):
@@ -51,8 +52,12 @@ def detail(event):
     }
     values.update(
         id=event.id,
-        start_time=utc(event.start_time),
-        end_time=utc(event.end_time),
+        start_time=event.start_date if event.all_day else utc(event.start_time),
+        end_time=event.end_date
+        if event.all_day
+        else (utc(event.end_time) if event.end_time else None),
+        date_exclusions=event.date_exclusions or (),
+        excluded_dates=event.date_exclusions or (),
         dtstamp=utc(event.dtstamp),
         participants=[
             Participation(contact_id=p.contact_id, attendee=p.attendee) for p in event.participants
@@ -61,6 +66,16 @@ def detail(event):
         updated_at=utc(event.updated_at),
     )
     return EventDetail.model_validate(values)
+
+
+def definition(event: Event) -> EventDetail:
+    """Expose only persisted cancellations, already batched by event_statement."""
+    excluded = tuple(sorted(utc(row.excluded_date) for row in event.excluded_dates))
+    return (
+        detail(event)
+        if event.all_day
+        else detail(event).model_copy(update={"excluded_dates": excluded})
+    )
 
 
 def event_statement():
@@ -80,12 +95,86 @@ async def get_event(session, event_id):
     return event
 
 
+def recurrence_set(base: EventDetail | EventCreateRequest):
+    start = base.start_time.astimezone(ZoneInfo(base.time_zone))
+    rule = rrulestr(base.rrule, dtstart=start, forceset=True)
+    for point in base.rdates or ():
+        rule.rdate(point)
+    return rule
+
+
+def anchor(base):
+    if base.all_day:
+        return datetime.combine(base.start_time, datetime.min.time(), ZoneInfo(base.time_zone))
+    return base.start_time.astimezone(ZoneInfo(base.time_zone))
+
+
+def calendar_occurrences(base, start, end):
+    """DATE ranges use wall days; point events have no duration. Org repeats clamp."""
+    from schedule_core.items import advance, item_rule
+
+    first = anchor(base)
+    duration = (
+        base.end_time - base.start_time if base.end_time else timedelta(days=int(base.all_day))
+    )
+    repeat = base.repeat or ("+1y" if base.anniversary else None)
+
+    def starts():
+        if base.rrule:
+            yield from item_rule(base, first).xafter(
+                start.astimezone(first.tzinfo) - duration, inc=True
+            )
+            return
+        point = first
+        while point < end:
+            yield point
+            if not repeat:
+                break
+            point = advance(point, repeat.replace("++", "+").replace(".+", "+"), point)
+
+    result = []
+    for point in starts():
+        if point >= end:
+            break
+        if point < start and point + duration <= start or point.date() in base.date_exclusions:
+            continue
+        if not base.all_day:
+            require_existing_time(point)
+        if len(result) >= 10000:
+            raise ValueError("Too many event occurrences")
+        value = point.date() if base.all_day else utc(point)
+        title = (
+            base.title.replace("%d", str(point.year - first.year))
+            if base.anniversary
+            else base.title
+        )
+        result.append(
+            base.model_copy(
+                update=dict(
+                    start_time=value,
+                    end_time=value + duration if base.end_time else None,
+                    title=title,
+                    rrule=None,
+                    repeat=None,
+                    date_exclusions=(),
+                    excluded_dates=(),
+                    occurrence=OccurrenceRef(series_id=base.id, original_start=point)
+                    if repeat or base.rrule
+                    else None,
+                )
+            )
+        )
+    return result
+
+
 def occurrences(event, start, end, *, base=None):
     """Expand in local wall time, preserving full original occurrence identity."""
     base = detail(event) if base is None else base
+    if base.event_kind != "timed":
+        return calendar_occurrences(base, start, end)
     if not base.rrule:
         return [base] if base.start_time < end and base.end_time > start else []
-    rule = rrulestr(base.rrule, dtstart=base.start_time.astimezone(ZoneInfo(base.time_zone)))
+    rule = recurrence_set(base)
     duration = base.end_time - base.start_time
     excluded = {utc(item.excluded_date) for item in event.excluded_dates}
     modifications = {utc(item.original_date): item for item in event.modified_instances}
@@ -107,6 +196,7 @@ def occurrences(event, start, end, *, base=None):
                 update=dict(
                     start_time=original,
                     end_time=original + duration,
+                    rdates=None,
                     rrule=None,
                     occurrence=OccurrenceRef(series_id=base.id, original_start=original),
                 )
@@ -125,6 +215,7 @@ def occurrences(event, start, end, *, base=None):
                         title=item.title or base.title,
                         location=item.location,
                         notes=item.notes,
+                        rdates=None,
                         rrule=None,
                         occurrence=OccurrenceRef(series_id=base.id, original_start=original),
                     )
@@ -157,14 +248,16 @@ async def list_events(
             for p in event.participants
         ):
             continue
-        candidates = [detail(event)] if definitions else occurrences(event, utc(start), utc(end))
+        candidates = (
+            [definition(event)] if definitions else occurrences(event, utc(start), utc(end))
+        )
         result.extend(
             candidate
             for candidate in candidates
             if (not title or title.casefold() in candidate.title.casefold())
             and (not location or location.casefold() in (candidate.location or "").casefold())
         )
-    return sorted(result, key=lambda item: item.start_time)
+    return sorted(result, key=anchor)
 
 
 def proposed_occurrences(proposed, through=None):
@@ -172,10 +265,7 @@ def proposed_occurrences(proposed, through=None):
         return [(proposed.start_time, proposed.end_time)]
     if through is None:
         through = proposed.start_time + timedelta(days=366)
-    rule = rrulestr(
-        proposed.rrule,
-        dtstart=proposed.start_time.astimezone(ZoneInfo(proposed.time_zone)),
-    )
+    rule = recurrence_set(proposed)
     duration = proposed.end_time - proposed.start_time
     result = []
     for point in rule.xafter(proposed.start_time, inc=True):
@@ -189,7 +279,14 @@ def proposed_occurrences(proposed, through=None):
     return result
 
 
+def blocks_time(event) -> bool:
+    props = event.properties
+    return not props or (props.status != "CANCELLED" and props.transparency != "TRANSPARENT")
+
+
 async def check_conflicts(session, proposed, exclude=None, through=None):
+    if proposed.kind != "timed" or not blocks_time(proposed):
+        return []
     windows = proposed_occurrences(proposed, through)
     if not windows:
         return []
@@ -197,7 +294,9 @@ async def check_conflicts(session, proposed, exclude=None, through=None):
     return [
         event
         for event in existing
-        if not (
+        if event.event_kind == "timed"
+        and blocks_time(event)
+        and not (
             str(event.id) == str(exclude[0])
             and event.occurrence
             and event.occurrence.original_start == exclude[1]
@@ -210,6 +309,8 @@ async def check_conflicts(session, proposed, exclude=None, through=None):
 
 async def check_series_conflicts(session, event, proposed):
     """Validate the proposed series with its cancellations and moved instances."""
+    if proposed.kind != "timed" or not blocks_time(proposed):
+        return []
     modified = event.modified_instances
     start = min([proposed.start_time] + [utc(m.start_time) for m in modified])
     end = max(
@@ -224,6 +325,8 @@ async def check_series_conflicts(session, event, proposed):
         other
         for other in existing
         if other.id != event.id
+        and other.event_kind == "timed"
+        and blocks_time(other)
         and any(
             candidate.start_time < other.end_time and candidate.end_time > other.start_time
             for candidate in effective
@@ -232,10 +335,18 @@ async def check_series_conflicts(session, event, proposed):
 
 
 def apply_fields(event, request):
+    event.start_date = request.start_time if request.all_day else None
+    event.end_date = request.end_time if request.all_day else None
     for key, value in request.model_dump().items():
         if key in {"participants", "uid", "dtstamp", "sequence"}:
             continue
-        setattr(event, key, stored(value) if key in {"start_time", "end_time"} else value)
+        if key == "properties" and request.properties is not None:
+            value = request.properties.model_dump(mode="json")
+        if key in {"rdates", "date_exclusions"}:
+            value = [t.isoformat() for t in value] if value else None
+        if key in {"start_time", "end_time"}:
+            value = stored(value) if value is not None and not request.all_day else None
+        setattr(event, key, value)
     event.updated_at = datetime.now(UTC).replace(tzinfo=None)
 
 
@@ -291,12 +402,12 @@ async def create_event(session, request, *, allow_overlap=False, event_id=None):
 
 
 def occurrence_start(event, value):
+    if event.kind != "timed":
+        raise ValueError("Use series scope for point and date events")
     if not event.rrule:
         raise ValueError("Occurrence scope requires a recurring event")
     point = value.replace(tzinfo=ZoneInfo(event.time_zone)) if value.tzinfo is None else value
-    rule = rrulestr(
-        event.rrule, dtstart=utc(event.start_time).astimezone(ZoneInfo(event.time_zone))
-    )
+    rule = recurrence_set(detail(event))
     original = rule.before(point, inc=True)
     if original is None or utc(original) != utc(point):
         raise ValueError("Occurrence is not a member of the series")
@@ -317,6 +428,20 @@ async def update_event(
     if not values:
         raise ValueError("No fields provided to update")
     current = base.model_dump(include=set(EventCreateRequest.model_fields))
+    if "date_exclusions" in values and not values.get("all_day", base.all_day):
+        raise ValueError("Timed exceptions require occurrence scope")
+    if values.get("all_day", base.all_day) != base.all_day:
+        if (
+            scope != "series"
+            or "start_time" not in values
+            or base.date_exclusions
+            or base.rdates
+            or event.excluded_dates
+            or event.modified_instances
+            or base.anniversary
+        ):
+            raise ValueError("Cannot convert an ambiguous event or series with exceptions")
+        values.setdefault("end_time", None)
     if scope != "series":
         if original is None:
             raise ValueError("--occurrence is required for occurrence/future scope")
@@ -341,15 +466,28 @@ async def update_event(
                     time_zone=modified.time_zone,
                 )
             current["rrule"] = None
-            if {"rrule", "participants", "organizer", "calendar_id", "description"} & values.keys():
+            current["rdates"] = None
+            if {
+                "rrule",
+                "rdates",
+                "participants",
+                "organizer",
+                "calendar_id",
+                "description",
+                "properties",
+            } & values.keys():
                 raise ValueError(
                     "Recurrence, calendar, participants and description belong to the series"
                 )
     merged = EventCreateRequest.model_validate({**current, **values})
+    if merged.kind != "timed" and (
+        scope != "series" or event.modified_instances or event.excluded_dates
+    ):
+        raise ValueError("Cannot change the type of a series exception")
     if (
         scope == "series"
         and event.rrule
-        and {"rrule", "start_time", "time_zone"} & values.keys()
+        and {"rrule", "rdates", "start_time", "time_zone"} & values.keys()
         and (event.modified_instances or event.excluded_dates)
     ):
         raise ValueError("Restore series exceptions before changing its recurrence anchor or rule")
@@ -418,7 +556,7 @@ async def update_event(
     if "participants" in values:
         await set_participants(session, event, merged.participants)
     await session.flush()
-    return detail(event)
+    return definition(event)
 
 
 async def split_series(session, event, original, merged, allow_overlap):
@@ -471,10 +609,12 @@ async def split_series(session, event, original, merged, allow_overlap):
         conflicts = await check_series_conflicts(session, row, merged)
         if conflicts:
             raise ApplicationError("conflict", "Scheduling conflict detected", conflicts)
-    return detail(row)
+    return definition(row)
 
 
 async def truncate_series(session, event, original):
+    if event.rdates:
+        raise ValueError("Cannot split a series with explicit inclusions")
     if original == utc(event.start_time):
         await delete_event(session, event.id)
         return
@@ -527,6 +667,7 @@ async def restore_occurrence(session, event_id, original):
             "start_time": original,
             "end_time": original + (base.end_time - base.start_time),
             "rrule": None,
+            "rdates": None,
         }
     )
     conflicts = await check_conflicts(session, proposed, exclude=(event.id, original))
@@ -559,6 +700,31 @@ def contact_detail(contact):
     detail.created_at = utc(contact.created_at)
     detail.updated_at = utc(contact.updated_at)
     return detail
+
+
+async def resolve_contact(session, reference: str) -> UUID:
+    """Only explicit private references use this lookup; never infer links from attendees."""
+    value = reference.strip()
+    if not value:
+        raise ValueError("Provide an exact contact name or email")
+    if "@" in value:
+        email = TypeAdapter(EmailStr).validate_python(value)
+        matches = list(
+            await session.scalars(select(Contact.id).where(email_matches(email, exact=True)))
+        )
+    else:
+        matches = [
+            uid
+            for uid, name in await session.execute(select(Contact.id, Contact.name))
+            if name.casefold() == value.casefold()
+        ]
+    if not matches:
+        raise ApplicationError("not_found", "No contact matches that exact name or email")
+    if len(matches) != 1:
+        raise ApplicationError(
+            "ambiguous_contact", "Multiple contacts match; specify an email or contact_id"
+        )
+    return matches[0]
 
 
 async def contact_list(session, name=None, email=None):

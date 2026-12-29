@@ -250,7 +250,8 @@ async def test_ics_roundtrip_preserves_repeater_occurrences(
         path = tmp_path / "monthly.ics"
         path.write_text(exported.content)
         plan = await plan_import(session, ImportRequest(source=str(path), format="ics"))
-        assert plan.records[0].item.rrule == rrule
+        assert plan.records[0].event.rrule == rrule
+        assert plan.records[0].event.all_day
         await apply_import(session, plan)
         await session.commit()
     after = await dispatch(database, "schedule.query", query)

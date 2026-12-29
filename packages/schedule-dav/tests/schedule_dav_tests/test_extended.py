@@ -57,7 +57,10 @@ async def test_item(prepared, kind):
         await call(body=payload(e), condition=NEW, status=201)
         tag, body = await call("GET", status=200)
         assert "UID:external-5@example.net" in body
-        assert "X-SCHEDULE-KIND:" + kind in body
+        if kind == "anniversary":
+            assert "X-SCHEDULE-KIND:anniversary" in body
+        else:
+            assert "X-SCHEDULE-KIND:" not in body
         if kind == "all_day":
             assert "DTEND;VALUE=DATE:20300312" in body
         if kind == "anniversary":
@@ -71,7 +74,8 @@ async def test_item(prepared, kind):
         assert record["kind"] == kind
         assert record["notes"] == "Notes, café"
         assert record["title"] == "Changed"
-        wrong = component("Wrong kind")
+        wrong = component("Wrong UID")
+        wrong["UID"] = "replacement@example.org"
         wrong.add("dtstart", datetime(2030, 3, 9, 11, tzinfo=UTC))
         wrong.add("dtend", datetime(2030, 3, 9, 12, tzinfo=UTC))
         await call(body=payload(wrong), condition=match(fresh), status=409)

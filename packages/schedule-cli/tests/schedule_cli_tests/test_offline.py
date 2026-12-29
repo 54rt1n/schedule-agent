@@ -35,7 +35,7 @@ def diagnostic(data, *args, ok):
     return body
 
 
-def refused(data, state, reason, integrity="ok", version=3):
+def refused(data, state, reason, integrity="ok", version=5):
     for cmd in [("doctor",), PREVIEW]:
         body = diagnostic(data, *cmd, ok=False)
         assert reason in body["error"]
@@ -43,7 +43,7 @@ def refused(data, state, reason, integrity="ok", version=3):
         issues = {i["path"]: i["message"] for i in body["problem"]["issues"]}
         assert issues["readiness"] == state
         assert issues["integrity"] == integrity
-        assert issues["target_version"] == "3"
+        assert issues["target_version"] == "5"
         assert issues.get("schema_version") == (str(version) if version is not None else None)
 
 
@@ -65,7 +65,7 @@ def test_current(data):
     assert report["database"] == str(data / DB)
     assert report["config"]["default_timezone"] == report["timezone"] == "America/Chicago"
     assert report["integrity"] == "ok"
-    assert report["schema_version"] == report["target_version"] == 3
+    assert report["schema_version"] == report["target_version"] == 5
     assert "contact" in report["tables"]
     assert report["tables"] == sorted(report["tables"])
     preview = diagnostic(data, *PREVIEW, ok=True)
@@ -77,17 +77,17 @@ def test_current(data):
 @pytest.mark.parametrize(
     ("sql", "state", "reason", "version"),
     [
-        ("DROP TRIGGER contact_unique_email_update", "incompatible", "missing contact guard", 3),
+        ("DROP TRIGGER contact_unique_email_update", "incompatible", "missing contact guard", 5),
         (
             "DROP TRIGGER contact_unique_email_insert; CREATE TRIGGER contact_unique_email_insert AFTER INSERT ON contact BEGIN SELECT 1; END",
             "unknown",
             "unrecognized contact guard",
-            3,
+            5,
         ),
-        ("ALTER TABLE contact DROP COLUMN phone_label", "incompatible", "column", 3),
-        ("PRAGMA user_version=4", "newer", "newer", 4),
+        ("ALTER TABLE contact DROP COLUMN phone_label", "incompatible", "column", 5),
+        ("PRAGMA user_version=6", "newer", "newer", 6),
         ("PRAGMA user_version=0", "unversioned", "unversioned", 0),
-        ("CREATE TABLE unrelated(k INTEGER)", "unknown", "lineage", 3),
+        ("CREATE TABLE unrelated(k INTEGER)", "unknown", "lineage", 5),
     ],
 )
 def test_refusals(data, sql, state, reason, version):
@@ -136,9 +136,9 @@ def test_unfamiliar_constraints_are_not_certified(data):
 def test_pending_journals(data):
     with closing(sqlite3.connect(data / DB)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA user_version=4")
+        db.execute("PRAGMA user_version=6")
         assert (data / (DB + "-wal")).stat().st_size > 0
         refused(data, "unknown", "WAL", "not checked", None)
-    refused(data, "newer", "newer", "not checked", 4)
+    refused(data, "newer", "newer", "not checked", 6)
     (data / (DB + "-journal")).write_bytes(b"pending")
     refused(data, "unknown", "journal", "not checked", None)

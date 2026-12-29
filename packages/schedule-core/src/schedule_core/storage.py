@@ -9,7 +9,7 @@ from sqlalchemy import text
 from schedule_core.contracts import CalendarConfig
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 
 def read_config(data):

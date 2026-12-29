@@ -17,9 +17,6 @@ dependencies = [
   "xandikos==0.4.11",
 ]
 
-[project.entry-points."schedule_core.sqlite_schema"]
-disposable = "schedule_dav.lab_schema:LAB_SCHEMA"
-
 [dependency-groups]
 dev = ["schedule-cli", "schedule-mcp", "pytest>=8", "pytest-asyncio>=1", "ruff"]
 

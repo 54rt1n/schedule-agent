@@ -1,7 +1,7 @@
 """CLI adapters for interchange, recurrence, reporting and calendar items."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from schedule_core import calendar_service as service
@@ -20,7 +20,6 @@ from schedule_core.items import (
     CalendarRecord,
     CalendarRequest,
     SourceRecord,
-    item_agenda,
     item_list,
 )
 from sqlalchemy import select
@@ -210,7 +209,7 @@ async def operation(session, args, config, data):
                 timestamp(args.through) or request.start_time + timedelta(days=366)
             ).isoformat()
             if request.rrule
-            else request.end_time.isoformat(),
+            else (request.end_time or request.start_time).isoformat(),
         }
     if command == "availability":
         return await availability(session, args, config)
@@ -244,7 +243,7 @@ async def event_extras(session, args):
     return {
         "success": True,
         "event_id": str(event.id),
-        "excluded": [service.utc(x.excluded_date).isoformat() for x in event.excluded_dates],
+        "excluded": [x.isoformat() for x in service.definition(event).excluded_dates],
         "modified": [
             {
                 **m.model_dump(mode="json"),
@@ -380,18 +379,21 @@ async def availability(session, args, config):
     events = await service.list_events(
         session, start, end, calendar=getattr(args, "calendar", None)
     )
-    periods = [(max(start, e.start_time), min(end, e.end_time)) for e in events]
+    periods = []
     points = []
-    for item in await item_list(session):
-        if getattr(args, "calendar", None) and item.calendar_id != args.calendar:
+    for event in events:
+        if not service.blocks_time(event):
             continue
-        for occurrence in item_agenda(item, start, end):
-            if item.kind == "point":
-                points.append(occurrence)
-            if item.kind == "all_day":
-                begin = datetime.fromisoformat(occurrence["occurrence_start"])
-                length = (item.end - item.start) if item.end else timedelta(days=1)
-                periods.append((max(start, begin), min(end, begin + length)))
+        if event.event_kind == "point":
+            from schedule_core.resources import event_record
+
+            points.append(event_record(event).model_dump(mode="json"))
+        elif event.all_day:
+            begin = service.anchor(event)
+            length = event.end_time - event.start_time if event.end_time else timedelta(days=1)
+            periods.append((max(start, begin), min(end, begin + length)))
+        else:
+            periods.append((max(start, event.start_time), min(end, event.end_time)))
     periods.sort()
     merged = []
     for a, b in periods:

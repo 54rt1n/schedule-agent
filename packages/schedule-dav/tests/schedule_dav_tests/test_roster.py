@@ -61,6 +61,11 @@ async def test_roster(tmp_path):
         "participants": people,
         "organizer": {"address": "mailto:sam@example.org", "cn": "Sam"},
     }
+    event["participants"] = [
+        {"contact": "work@example.org", "attendee": guest},
+        outside,
+        {"contact": "PrivatePat"},
+    ]
     async with mcp(data) as call:
         result = await call("create_event", event=event)
         assert result["success"], result
@@ -96,7 +101,13 @@ async def test_roster(tmp_path):
         result = await call("update_event", id=key, patch={"title": "Updated"})
         assert result["success"], result
     after = get()
-    for selector in ("contact:" + alex, "work@example.org", "contact:" + phone):
+    for selector in (
+        "contact:" + alex,
+        "work@example.org",
+        "contact:" + phone,
+        "contact:PrivateAlex",
+        "contact:changed@example.org",
+    ):
         assert [
             e["id"]
             for e in cli(data, "events", "list", "--definitions", "--participant", selector)[
@@ -141,7 +152,14 @@ async def test_roster(tmp_path):
     reject(data, "import", str(file), "--format", "ics", "--apply")
     assert get() == after
     reject(data, "contacts", "delete", alex)
+    cli(data, "contacts", "create", "--name", "PrivatePat")
     for bad in [
+        [{"contact": "PrivatePat"}],
+        [{"contact": "Foreign"}],
+        [{"contact": "Private"}],
+        [{"contact": "unknown@example.org"}],
+        [{"contact": "PrivateAlex", "contact_id": phone}],
+        [{"contact": "PrivateAlex"}, {"contact": "changed@example.org"}],
         [*people, {"contact_id": foreign}],
         [outside, outside],
         [{}],
@@ -165,7 +183,7 @@ async def test_roster(tmp_path):
         cli(data, "events", "list", "--definitions", "--participant", "contact:" + alex)["events"]
         == []
     )
-    linked_only = patch(participants=[{"contact_id": alex}, outside])
+    linked_only = patch(participants=[{"contact": "privatealex"}, outside])
     assert linked_only["participants"][0] == {"contact_id": alex, "attendee": None}
     assert linked_only["sequence"] == 2
     assert b"work@example.org" not in (await dav()).body
@@ -177,3 +195,22 @@ async def test_roster(tmp_path):
     assert patch(participants=[])["participants"] == []
     assert (await dav()).body == hidden.body
     cli(data, "contacts", "delete", phone)
+    cli(
+        data,
+        "contacts",
+        "update",
+        alex,
+        "--data",
+        json.dumps({"emails": [{"value": "changed@example.org"}, {"value": "second@example.org"}]}),
+    )
+    cli(
+        data,
+        "events",
+        "participants",
+        "set",
+        key,
+        "--participants",
+        '[{"contact":"second@example.org"}]',
+    )
+    assert get()["participants"] == [{"contact_id": alex, "attendee": None}]
+    assert (await dav()).body == hidden.body

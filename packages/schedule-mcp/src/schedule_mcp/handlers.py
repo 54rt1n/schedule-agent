@@ -11,12 +11,12 @@ from schedule_core.errors import failure
 
 TOOL_DESCRIPTIONS = {
     "query_schedule": (
-        "Read events and tasks by ID or filters. view=definitions includes undated and completed tasks; "
+        "Read events and tasks by ID or filters. Use participant=contact:NAME or contact:EMAIL for linked meetings. view=definitions includes undated and completed tasks; "
         "view=occurrences returns an agenda, defaulting to today in the connected profile timezone."
     ),
-    "create_event": "Create an event. Timed events accept an organizer and participants with private contact_id, public attendee snapshot (mailto: address), or both. No invitations are sent.",
+    "create_event": "Create an event. Use all_day=true with DATE start_time and optional exclusive end_time. A date-time without an end is a point. Events accept an organizer and participants with private contact (exact name or email), public attendee (mailto: address), or both. No invitations are sent.",
     "update_event": (
-        "Update event fields. Omit participants to preserve; supply the whole roster to replace. No invitations. Timed recurring events support series, occurrence or future scope; "
+        "Update event fields. Omit participants to preserve; supply the whole roster to replace. Use contact with an exact name or email. No invitations. Timed recurring events support series, occurrence or future scope; "
         "an occurrence timestamp requires explicit occurrence/future scope. Other event types require series scope."
     ),
     "delete_event": "Delete an event. Defaults to the whole series; timed occurrence/future deletion requires explicit scope and original occurrence time.",

@@ -212,17 +212,22 @@ async def test_source_reconcile_independent_of_working_directory(db, tmp_path, m
 @pytest.mark.asyncio
 @pytest.mark.parametrize("format", ["org", "ics", "json"])
 async def test_occurrence_exports_flatten_items(db, format):
-    await item_write(
+    await service.create_event(
         db,
-        ItemRequest(
-            kind="all_day",
+        EventCreateRequest(
+            all_day=True,
             title="Daily",
-            start=date(2030, 1, 2),
-            end=date(2030, 1, 3),
+            start_time=date(2030, 1, 2),
+            end_time=date(2030, 1, 3),
             rrule="FREQ=DAILY",
         ),
     )
-    await item_write(db, ItemRequest(kind="anniversary", title="Birthday", start=date(2000, 1, 4)))
+    await service.create_event(
+        db,
+        EventCreateRequest(
+            all_day=True, anniversary=True, title="Birthday", start_time=date(2000, 1, 4)
+        ),
+    )
     output = await export_calendar(
         db, ExportRequest(format=format, mode="occurrences", start=at(3, 0), end=at(5, 0))
     )
@@ -407,7 +412,7 @@ def test_ics_duration_keeps_component_and_alarm_boundaries(tmp_path):
     records = {record[1]: record[3] for record in parse_ics_file(path, "UTC")}
     assert records["Task"].kind == "task"
     assert (records["Timed"].end_time - records["Timed"].start_time).total_seconds() == 7200
-    assert records["Day"].end == date(2030, 3, 11)
+    assert records["Day"].end_time == date(2030, 3, 11)
 
 
 @pytest.mark.asyncio
@@ -436,15 +441,17 @@ async def test_undated_task_bad_notes_follow_import_policy(db, tmp_path, policy)
 async def test_snapshot_roundtrips_keep_one_identity_and_stored_edits(
     db, tmp_path, format_name, kind
 ):
-    source = await item_write(
-        db,
-        ItemRequest(
-            kind=kind,
-            title="Source",
-            start=date(2030, 1, 2),
-            repeat=".+1w" if kind == "task" else "+1w",
-        ),
-    )
+    if kind == "task":
+        source = await item_write(
+            db, ItemRequest(kind=kind, title="Source", start=date(2030, 1, 2), repeat=".+1w")
+        )
+    else:
+        source = await service.create_event(
+            db,
+            EventCreateRequest(
+                all_day=True, title="Source", start_time=date(2030, 1, 2), repeat="+1w"
+            ),
+        )
     request = ExportRequest(format=format_name, mode="occurrences", start=at(2, 0), end=at(3, 0))
     path = tmp_path / ("snapshot." + format_name)
     snapshot_id = None
@@ -460,9 +467,13 @@ async def test_snapshot_roundtrips_keep_one_identity_and_stored_edits(
             snapshot_id = record.id
         assert record.id == snapshot_id
         assert record.id != source.id
-        assert record.item.title == ("Source" if iteration == 0 else "Edited snapshot")
+        assert (record.event or record.item).title == (
+            "Source" if iteration == 0 else "Edited snapshot"
+        )
         await apply_import(db, plan)
-        if iteration == 0:
+        if iteration == 0 and kind == "all_day":
+            await service.update_event(db, snapshot_id, EventPatchRequest(title="Edited snapshot"))
+        elif iteration == 0:
             snapshot = await item_get(db, snapshot_id)
             await item_write(
                 db,
@@ -473,6 +484,12 @@ async def test_snapshot_roundtrips_keep_one_identity_and_stored_edits(
                 snapshot_id,
             )
         await fresh(db)
+    if kind == "all_day":
+        assert len(await service.list_events(db, definitions=True)) == 2
+        assert (await service.get_event(db, source.id)).repeat == source.repeat
+        await service.update_event(db, snapshot_id, EventPatchRequest(start_time=date(2030, 1, 4)))
+        assert (await export_calendar(db, request)).count == 0
+        return
     assert len(await item_list(db)) == 2
     assert (await item_get(db, source.id)).repeat == source.repeat
     if kind == "task":

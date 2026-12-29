@@ -2,9 +2,9 @@
 
 Schedule DAV serves a single, explicitly named
 calendar at `/<calendar>/` and one object per event definition at
-`/<calendar>/<uuid>.ics`. Authenticated OPTIONS and PROPFIND discover the
+`/<calendar>/<name>.ics`. Authenticated OPTIONS and PROPFIND discover the
 principal `/@principal/` from `/`, calendar home `/` (paths shown for the default mount), VEVENT collection and
-read-only privileges. Calendar REPORT supports calendar-query and
+current privileges. Calendar REPORT supports calendar-query and
 calendar-multiget. Objects support GET and conditional GET. No TCP listener,
 sync tokens, invitations or tasks. Calendar-only mode exposes no address book.
 Verify automatic refresh separately from manual synchronization.
@@ -36,7 +36,7 @@ pin. Omit `--calendar` and its argument for address-book only. Omitting all
 can read both enabled collections; do not add contacts to the demo. No second
 route or listener is needed. `contacts` (case insensitive) is reserved when the
 book is enabled, and `--disposable-writes` is incompatible with any book.
-Use distinct canonical contact UUIDs from the pinned Core schema-3 profile
+Use distinct canonical contact UUIDs from the pinned Core schema-5 profile
 and matching Core, CLI, MCP and DAV builds. No wildcard.
 IDs are visible in process arguments. Selection
 is by UUID, not by person: deletion removes the card, but reimporting that UUID
@@ -110,7 +110,7 @@ For Core records the default resource name is the record UUID plus `.ics`.
 Timed events use the stored iCalendar UID, which need not equal that UUID.
 The strong ETag is the quoted SHA-256 digest of the emitted bytes. Items lack
 revision times, so their DAV DTSTAMP is the Unix epoch, not a Last-Modified
-claim. For resources created through disposable DAV writes, the external UID
+claim. For resources created through DAV writes, the external UID
 and relative name are stored separately from the Core UUID in the same transaction.
 
 The master, EXDATEs and moved overrides share a resource. Cancellation wins
@@ -124,11 +124,12 @@ including UNTIL. Infinite rules remain rules, not expanded lists. A second-fold
 instant is encoded as UTC; a recurring start in the second fold fails closed.
 Unsupported serialization prevents a partial successful collection listing.
 
-Only stored fields are available: attendee email identifiers, not arbitrary
-attendee parameters, alarms or unknown original ICS properties. Core notes use
-DESCRIPTION and the separate timed description uses X-SCHEDULE-DESCRIPTION.
-Preserving arbitrary incoming data is a future write gate. TLS tests compare
-GET and XML-decoded multiget bytes and validators for the same revision.
+GET and REPORT project Core fields, not an archived ICS upload. Read-only and
+primary-write listeners hide Core notes, including on overrides. Only events
+created through primary DAV publish Core `description` as VEVENT `DESCRIPTION`;
+edits to that field via CLI/MCP are public too. Alarm text and explicit guest
+addresses are public; contact links are not. `CLASS` is not access control.
+File export and the disposable writer use a different [text mapping](../../docs/scheduling-model.md#calendar-field-visibility).
 
 ## Reproduce from the workspace root
 
@@ -186,7 +187,95 @@ synchronous `delete_member`, conditional headers are optional, and PUT returns
 an ETag even after rewriting. The read snapshot cannot authorize a later write.
 The isolated write handler bypasses those mutation methods, not Core.
 
-## Conditional write experiment — disposable fixtures only
+## Primary calendar writes (opt-in)
+
+Use matching schema-5 Core, CLI, MCP and DAV builds. No older database can
+be served. Follow the [offline conversion and restart checks](DEVICE.md#offline-conversion-and-restart) before switching profiles. Back up the
+profile and verify its database pin. Run preparation **once**, only if not
+already provisioned: it adds identity tables and guards, not another calendar.
+
+```sh
+.venv/bin/python -I -m schedule_dav.prepare --prepare-primary "$DATA" --database-id "$PIN"
+.venv/bin/python -I -m schedule_dav --data-dir "$DATA" --database-id "$PIN" \
+  --calendar primary --credential-file "$TOKEN" --socket "$SOCKET" \
+  --proxy-unix --calendar-writes
+```
+
+Use only the restricted proxy transport behind authenticated HTTPS or the
+direct TLS transport. Forward PUT and DELETE with their conditional headers.
+Never combine writes with an address book. Omit `--calendar-writes` and restart
+to go read-only without losing resource names. Keep the matching Core installed.
+
+PUT one complete UTF-8 `text/calendar` resource. Create with `If-None-Match: *`
+(201); replace or DELETE with one strong `If-Match` from GET (204). GET again
+after normalization. Missing conditions return 428; stale ones return 412.
+Save the offline edit **before** reconnecting: DAVx⁵ may keep the server copy
+without prompting. Compare both versions manually; never retry blindly.
+
+### Primary compatibility matrix
+
+The [synthetic fixtures](tests/schedule_dav_tests/android_fixtures/expected.json)
+cite RFC 5545/4791 and pinned DAVx⁵ `synctools` handlers, builders and tests.
+**Android-mapped** means a provider field shape, not a phone capture, UI guarantee
+or deployment result. **Standards-only** means server interchange; the client
+may rewrite or omit it. Names below are fixture stems.
+
+| Area | Android-mapped | Standards-only |
+|---|---|---|
+| Text and time | `text`: folded Unicode, escapes, location, description, status, class, transparency, sequence; `multiday`: exclusive DATE end | `duration`: DURATION → DTEND, priority (no dedicated Android field) |
+| Roster | `local`: suppress Schedule Agent owner/self, retain real guest; `guests`: mailto organizer, CN, roles, responses and RSVP (Android may force true) | — |
+| DISPLAY alarms | `relative`: multiple signed start offsets, including after start | `absolute`: UTC and end-relative triggers; Android may convert to start minutes and regenerate text |
+| Series | `daily`: all-day skips; `weekly`: zoned DST, BYDAY, UNTIL, skips and move; `yearly`: leap day | `monthly`: BYSETPOS with RDATE and EXDATE; `cancelled`: cancelled timed override → EXDATE |
+
+### Changing an event to or from all-day
+
+PUT to the **same href** with the current ETag and UID. Use `VALUE=DATE`
+for both dates (`all_day: true`), not midnight timestamps. DTEND is exclusive;
+omit it for one day. To switch back, send DATE-TIME values. A successful
+[round trip](tests/schedule_dav_tests/test_event_conversion.py) changes the
+ETag, not the event row, UID, creation time or unchanged roster links. Tasks
+are separate. Never DELETE and recreate to change the time format.
+
+Send the complete definition, including guests, alarms, description and
+location. Keep any existing organizer and RRULE unchanged. An ordinary yearly
+meeting can toggle; an anniversary cannot. Existing DATE exclusions, timed
+skips, moves or RDATEs block conversion. A protected replacement returns 409
+without erasing exceptions. On primary DAV-created events only, a toggle can
+preserve hidden master notes; those notes still block other edits and DELETE.
+Private notes on moved instances block writes.
+
+### Replacement safeguards
+
+- Use whole-second UTC or unambiguous matching IANA zones (server rules).
+  Supply DTEND **or** DURATION; recurring timed durations require `PT…`,
+  date durations days/weeks. A timed start alone is a point. Explicit UTC
+  `CREATED` is public series metadata (`properties.created`); omitting it on
+  replacement preserves the stored value. It is never derived from server
+  audit times. UID is immutable. SEQUENCE is
+  revision metadata, not a write condition. No invitation delivery.
+- DAV-created events allow guest additions and response edits, not
+  dropping existing addresses or omitting an existing organizer. Exact saved
+  addresses retain private links; private-only rows survive. No contact lookup.
+  DELETE requires a DAV-created resource without private links or notes. Imports
+  and Org repeaters are protected. Do not add or edit a roster, description
+  or recurrence on a server-created event through DAV.
+- Send the complete master and exceptions. One DAILY/WEEKLY/MONTHLY/YEARLY
+  rule may use INTERVAL, COUNT or UNTIL (not both bounds), WKST and supported
+  BYDAY/BYMONTHDAY/BYMONTH/BYSETPOS filters. Timed RDATE requires an RRULE
+  and instants, not PERIODs. Include at most 52 skips/moves; all-day series
+  support DATE exclusions, not moves. Restore exclusions and moves separately
+  from master edits, before changing anchors, inclusions or rules. No series
+  collapse, RANGE splits or per-instance guest, description or alarm changes.
+  DELETE removes the whole definition. Overlap checks are bounded.
+- Missing private/confidential CLASS, nonzero priority, fewer alarms by trigger
+  type or lost repeats can cause 409. DISPLAY repeats require positive REPEAT
+  and DURATION together. No EMAIL/AUDIO actions, arbitrary extensions or raw
+  property storage. On conflict (409) or invalid input (422), inspect the last
+  GET before changing the payload. PUT is not a patch: omission can clear
+  unprotected fields such as location. Check the complete recurrence set:
+  Android may omit RDATE on unbounded rules; omitted skips can restore dates.
+
+## Disposable lab only
 
 **Conflict risk:** DAVx⁵ can resolve a conflict in favor of the server, losing
 the phone's offline edit without a prompt. A 412 protects server data, not the
@@ -200,10 +289,9 @@ Use matching Core and DAV wheels built from the same revision. Check versions wi
 `.venv/bin/python -I -c 'from importlib.metadata import version; print([(n,version(n)) for n in ("schedule-core","schedule-dav","icalendar","alembic")])'`.
 Use a new private directory under a trusted, canonical scratch parent. Never
 point this procedure at an existing profile, installation or demo. `prepare`
-uses Core migration then Alembic operations in the new database; it refuses
+initializes Core and DAV tables in the new database; it refuses
 even an empty existing destination. On failure leave the partial directory
-alone and retry at a new path. No automatic schema creation, V1 upgrade or
-production migration exists. The new marker is `dav_disposable_v2`.
+alone and retry at a new path. The `dav_collection` owner must be `lab`.
 
 ```sh
 LAB=$(mktemp -d "$TMPDIR/dav-lab.XXXXXXXX") || exit 1
@@ -224,8 +312,7 @@ absolute paths. Start independently of Hermes in the foreground:
   --certificate "$CERT" --key "$KEY" --disposable-writes
 ```
 
-The flag requires direct TLS on the private Unix socket. Proxy mode cannot
-enable writes. Omit the flag to reopen read-only, retaining resource names.
+The disposable flag requires direct TLS on the private Unix socket. Omit the flag to reopen read-only, retaining resource names.
 
 PUT a single UTF-8 `text/calendar` resource to a simple relative `.ics` name
 under the configured collection. Use `If-None-Match: *` for creation and one
@@ -252,7 +339,7 @@ Never retry a lost response blindly. Compare the current resource first.
   anchors or rules only after restoring exceptions. Core can conservatively
   reject otherwise valid swaps if an intermediate slot is occupied.
 - No Org repeaters, unbounded rules, RANGE/future splits, arbitrary extensions,
-  attendee edits, alarms, imported targets, kind changes or bulk delete. An
+  attendee edits, alarms, imported targets, anniversary changes or bulk delete. An
   unsupported reminder results in rejection, not reminder synchronization.
 
 ### Backup, stop and recovery
@@ -270,8 +357,9 @@ test ! -e "$LAB/recovery" && test ! -L "$LAB/recovery" || exit 1
 .venv/bin/python -I -m schedule_cli --data-dir "$LAB/recovery" --json doctor
 ```
 
-Compare UUIDs, series exceptions, timezone and resource bytes/validators in a
-read-only restart with a new database pin and new token. Reconcile pending
+Compare UUIDs, series exceptions, timezone and resource bytes/validators in the
+same projection with a new database pin and new token. Read-only mode hides
+lab notes, so its bytes and validators can differ. Reconcile pending
 edits manually before any reconnect. If separately authorized later, select
 only the dedicated DAVx⁵ test account and `lab` calendar; never reuse the demo
 account. No device, network or production cutover follows from local tests.

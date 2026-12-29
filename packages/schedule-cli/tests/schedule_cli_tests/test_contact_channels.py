@@ -55,7 +55,7 @@ def test_current_channel_backups(tmp_path):
     before = tmp_path / "before"
     cli(data, "backup", "create", str(before))
     row = fetch(data, str(uid))
-    assert diagnostic(data, "doctor", ok=True)["schema_version"] == 3
+    assert diagnostic(data, "doctor", ok=True)["schema_version"] == 5
     assert row["id"] == str(uid)
     assert row["notes"] == "Private"
     assert row == original
@@ -75,7 +75,7 @@ def test_current_channel_backups(tmp_path):
     for source, expected in [(before, row), (backup, changed)]:
         report = cli(data, "backup", "inspect", str(source))
         assert report["integrity"] == "ok"
-        assert report["schema_version"] == 3
+        assert report["schema_version"] == 5
         dest = tmp_path / f"restored-{source.name}"
         cli(dest, "backup", "restore", str(source), "--apply")
         assert fetch(dest, str(uid)) == expected

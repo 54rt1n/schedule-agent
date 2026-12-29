@@ -97,7 +97,7 @@ def account(
     if binding is not None:
         roots[mount.collection(binding.calendar)] = binding
         if book is not None and (
-            binding.disposable_writes
+            binding.writable
             or binding.calendar.casefold() == BOOK
             or binding.database != book.database
             or binding.identity != book.identity
@@ -141,9 +141,9 @@ def application(
         raise ValueError("DAV XML dumps are forbidden")
     credential(secret)
     roots = account(binding, book, mount)
-    writable = isinstance(binding, Binding) and binding.disposable_writes
+    writable = isinstance(binding, Binding) and binding.writable
 
-    if writable and proxy is not None:
+    if isinstance(binding, Binding) and binding.disposable_writes and proxy is not None:
         raise ValueError("Disposable writes require direct TLS")
 
     async def handle(request: web.Request) -> web.StreamResponse:

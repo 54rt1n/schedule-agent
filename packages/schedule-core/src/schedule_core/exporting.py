@@ -11,6 +11,7 @@ from sqlmodel import col
 
 from schedule_core import calendar_service as service
 from schedule_core.contracts import Contract
+from schedule_core.event_properties import add_properties
 from schedule_core.interchange import ImportedException
 from schedule_core.items import ItemRecord, item_agenda, item_list
 
@@ -38,9 +39,9 @@ def stamp(value, repeat=None):
 
 def flatten_item(item, start, end):
     """Export concrete instances with stable identities and no recurrence metadata."""
-    if not item.repeat and not item.rrule and item.kind != "anniversary":
+    if not item.repeat and not item.rrule:
         return [item] if item_agenda(item, start, end) else []
-    if item.kind == "task" and not item.rrule:
+    if not item.rrule:
         # Completion-based repeaters have one current action, not forecast instances.
         if not item_agenda(item, start, end):
             return []
@@ -74,7 +75,7 @@ def flatten_item(item, start, end):
             "title": row["title"],
             "repeat": None,
             "rrule": None,
-            "kind": "all_day" if item.kind == "anniversary" else item.kind,
+            "excluded_dates": (),
         }
         for field in ("start", "end", "deadline"):
             value = getattr(item, field)
@@ -122,7 +123,8 @@ async def export_calendar(session, request, *, include_items: bool = True):
             persisted_ids.update((await session.execute(select(col(ItemRecord.id)))).scalars())
         persisted_ids.update((await session.execute(select(service.Event.id))).scalars())
         events = [
-            event for event in events
+            event
+            for event in events
             if not event.occurrence or not timed_snapshot_ids(event) & persisted_ids
         ]
     if request.calendar:
@@ -164,8 +166,8 @@ async def export_calendar(session, request, *, include_items: bool = True):
     chunks = []
     for e in events:
         zone = ZoneInfo(e.time_zone)
-        start = e.start_time.astimezone(zone)
-        end = e.end_time.astimezone(zone)
+        start = e.start_time if e.all_day else e.start_time.astimezone(zone)
+        end = e.end_time if e.all_day or not e.end_time else e.end_time.astimezone(zone)
         lines = [
             "* " + e.title,
             ":PROPERTIES:",
@@ -175,6 +177,17 @@ async def export_calendar(session, request, *, include_items: bool = True):
         ]
         if e.description is not None:
             lines.append(":DESCRIPTION_JSON: " + json.dumps(e.description))
+        if not e.occurrence:
+            lines.append(":CALENDAR_UID: " + e.uid)
+        if e.properties:
+            lines.append(":PROPERTIES_JSON: " + e.properties.model_dump_json())
+        if e.date_exclusions:
+            lines.append(
+                ":DATE_EXCLUSIONS: " + json.dumps([d.isoformat() for d in e.date_exclusions])
+            )
+        if e.event_kind != "timed":
+            kind = "all_day" if e.occurrence and e.anniversary else e.event_kind
+            lines.append(":SCHEDULE_KIND: " + kind)
         if e.notes is not None:
             lines.append(":NOTES_JSON: " + json.dumps(e.notes))
         if e.location:
@@ -205,6 +218,7 @@ async def export_calendar(session, request, *, include_items: bool = True):
                     location=m.location,
                     notes=m.notes,
                     rrule=None,
+                    rdates=None,
                 )
                 mods.append(
                     ImportedException(
@@ -213,14 +227,22 @@ async def export_calendar(session, request, *, include_items: bool = True):
                     ).model_dump(mode="json")
                 )
             lines.append(":MODIFIED: " + json.dumps(mods))
-        lines.extend(
-            [
-                ":END:",
-                stamp(start)[:-1] + "-" + end.strftime("%H:%M") + ">"
-                if start.date() == end.date()
-                else stamp(start) + "--" + stamp(end),
-            ]
-        )
+        lines.append(":END:")
+        if e.event_kind != "timed":
+            lines.append(
+                stamp(start, e.repeat or ("+1y" if kind == "anniversary" else None))
+                + ("--" + stamp(end - timedelta(days=1)) if end else "")
+            )
+        elif start.date() == end.date():
+            lines.append(
+                stamp(start)[:-1]
+                + "-"
+                + end.strftime("%H:%M")
+                + (" " + e.repeat if e.repeat else "")
+                + ">"
+            )
+        else:
+            lines.append(stamp(start, e.repeat) + "--" + stamp(end))
         chunks.append("\n".join(lines))
     for item in items:
         zone = ZoneInfo(item.time_zone)
@@ -228,7 +250,7 @@ async def export_calendar(session, request, *, include_items: bool = True):
         def local_stamp(value, repeat=None):
             return stamp(value.astimezone(zone) if isinstance(value, datetime) else value, repeat)
 
-        prefix = item.state + " " if item.kind == "task" else ""
+        prefix = item.state + " "
         lines = [
             "* " + prefix + item.title,
             ":PROPERTIES:",
@@ -243,17 +265,17 @@ async def export_calendar(session, request, *, include_items: bool = True):
         ]
         if item.start:
             lines.append(
-                ("SCHEDULED: " if item.kind == "task" else "")
-                + local_stamp(
-                    item.start,
-                    item.repeat or ("+1y" if item.kind == "anniversary" else None),
-                )
+                "SCHEDULED: "
+                + local_stamp(item.start, item.repeat)
                 + (
-                    "--" + local_stamp(
+                    "--"
+                    + local_stamp(
                         item.end - timedelta(days=1)
                         if isinstance(item.end, date) and not isinstance(item.end, datetime)
                         else item.end
-                    ) if item.end else ""
+                    )
+                    if item.end
+                    else ""
                 )
             )
         if item.deadline:
@@ -271,9 +293,10 @@ def render_ics(events, items, base):
 
 
 def build_icalendar(events, items, base, *, dtstamp: datetime | None = None):
-    """Project each timed definition's persisted public revision and roster."""
+    """Project each event definition's persisted public revision and roster."""
+    from icalendar import Calendar, Todo, vRecur, vText
+
     from schedule_core.participation import to_event
-    from icalendar import Calendar, Event, Todo, vRecur
 
     cal = Calendar()
     cal.add("prodid", "-//Schedule Agent//Calendar//EN")
@@ -281,14 +304,31 @@ def build_icalendar(events, items, base, *, dtstamp: datetime | None = None):
 
     def entry(e, uid, original=None):
         c = to_event(e.roster().model_copy(update={"uid": str(uid)}))
+        add_properties(c, e.properties)
         c.add("summary", e.title)
         c.add("x-schedule-calendar", e.calendar_id)
         c.add("x-schedule-timezone", e.time_zone)
         if e.description is not None:
-            c.add("x-schedule-description", e.description)
+            c.add("x-schedule-description", vText(e.description), encode=False)
         zone = ZoneInfo(e.time_zone)
-        c.add("dtstart", e.start_time.astimezone(zone))
-        c.add("dtend", e.end_time.astimezone(zone))
+        c.add("dtstart", e.start_time if e.all_day else e.start_time.astimezone(zone))
+        if e.end_time:
+            c.add("dtend", e.end_time if e.all_day else e.end_time.astimezone(zone))
+        if e.anniversary and not e.occurrence:
+            c.add("x-schedule-kind", "anniversary")
+        if e.repeat:
+            c.add("x-org-repeat", e.repeat)
+        if not e.rrule and not e.occurrence and (e.repeat or e.anniversary):
+            c.add("x-schedule-derived-rrule", "TRUE")
+            rule = {"freq": "yearly"}
+            if e.repeat:
+                rule = {
+                    "freq": dict(d="daily", w="weekly", m="monthly", y="yearly")[e.repeat[-1]],
+                    "interval": int(e.repeat.lstrip(".+")[:-1]),
+                }
+            c.add("rrule", rule)
+        for day in e.date_exclusions:
+            c.add("exdate", day)
         if e.notes:
             c.add("description", e.notes)
         if e.location:
@@ -297,6 +337,8 @@ def build_icalendar(events, items, base, *, dtstamp: datetime | None = None):
             c.add("recurrence-id", original.astimezone(zone))
         elif e.rrule:
             c.add("rrule", vRecur.from_ical(e.rrule))
+            for point in e.rdates or ():
+                c.add("rdate", point)
 
         return c
 
@@ -332,7 +374,7 @@ def build_icalendar(events, items, base, *, dtstamp: datetime | None = None):
                 )
                 cal.add_component(entry(changed, e.uid, service.utc(m.original_date)))
     for item in items:
-        c = Todo() if item.kind == "task" else Event()
+        c = Todo()
         c.add("uid", str(item.id))
         c.add("x-schedule-kind", item.kind)
         c.add("x-schedule-calendar", item.calendar_id)
@@ -361,24 +403,9 @@ def build_icalendar(events, items, base, *, dtstamp: datetime | None = None):
             )
         if item.rrule:
             c.add("rrule", vRecur.from_ical(item.rrule))
-        if item.repeat and not item.rrule and item.kind != "task":
-            # Org task completion repeaters have no equivalent RFC recurrence semantics.
-            import re
+            for day in item.excluded_dates:
+                c.add("exdate", day)
 
-            # RFC month/year rules skip invalid dates; Org advancement clamps them.
-            # Preserve which rule is only a projection for other calendar clients.
-            c.add("x-schedule-derived-rrule", "TRUE")
-            number, unit = re.fullmatch(r"(?:\+\+|\.\+|\+)(\d+)([dwmy])", item.repeat).groups()
-            c.add(
-                "rrule",
-                {
-                    "freq": dict(d="daily", w="weekly", m="monthly", y="yearly")[unit],
-                    "interval": int(number),
-                },
-            )
-        if item.kind == "anniversary" and not item.repeat and not item.rrule:
-            c.add("x-schedule-derived-rrule", "TRUE")
-            c.add("rrule", {"freq": "yearly"})
         if item.notes:
             c.add("description", item.notes)
         cal.add_component(c)

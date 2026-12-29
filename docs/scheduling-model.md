@@ -1,12 +1,16 @@
 # Schedule Agent: people, events and invitations
 
-A timed event has one roster. Each entry can link a contact, record a guest address, or do both. See the [contact policy](contact-model.md) for channel storage and the [DAV runbook](../packages/schedule-dav/README.md) for calendar and address book access.
+Each event has one roster. Each entry can link a contact, record a guest address, or do both. See the [contact policy](contact-model.md) for channel storage and the [DAV runbook](../packages/schedule-dav/README.md) for calendar and address book access.
 
 Suppose Alex accepted a meeting at a work address and later changed jobs. We want to answer both **“Which meetings involved Alex?”** and **“Which address accepted this meeting?”** The first answer needs a stable contact reference. The second needs the address and response recorded on this event. One participation can hold both facts. Looking up today's preferred email cannot recover either fact reliably.
 
 ## Design for one current version
 
-Schedule Agent has one user. Define the best current roster and update its consumers together. The former flat attendee list is not a second contract to maintain. Preserve facts in existing data, not old API shapes: if conversion is needed, use a one-time script for the actual old database after the target is stable. Isolate any old format reader from the normal Core path. Do not invent lost contact links or replies. The examples below describe the current design target, not a promise to support previous versions.
+Core, CLI, MCP and DAV require SQLite schema 5. There is no legacy reader or automatic migration. See [offline conversion and restart](../packages/schedule-dav/DEVICE.md#offline-conversion-and-restart).
+
+One `Event` row holds a timed interval, point, all-day range or anniversary. With `all_day` true, `start_date` and optional exclusive `end_date` store calendar dates, not midnight instants. Otherwise the row stores timestamps. No end means one day for a date or a point for a timestamp. Tasks alone use `schedule_item`; toggling a date never creates a task.
+
+An [all-day toggle](cli.md#event-dates-and-times) updates the same row. Its ID, UID, creation time and DAV href stay fixed; the revision and ETag change. The [annual round-trip test](../packages/schedule-dav/tests/schedule_dav_tests/test_event_conversion.py) also checks unchanged participant IDs, private links, notes and public fields. It rejects conversion with an existing date exclusion rather than guessing a replacement instant.
 
 ## One model, different views
 
@@ -21,6 +25,19 @@ Owner commands (CLI, MCP)       Other supported writers and imports
 ```
 
 Core owns identity, validation, recurrence, edits and transactions. Each adapter translates a request into a Core operation and returns only fields appropriate to its audience. A DAV collection is a view, not an independent store. Serving both collections under one account does not make a calendar reader entitled to every address-book entry.
+
+### Calendar field visibility
+
+“Public” means visible to an authenticated calendar reader. `CLASS:PRIVATE` and `CONFIDENTIAL` are metadata, not redaction rules.
+
+| Core data | Read-only and primary-write DAV | Trusted owner view |
+|---|---|---|
+| Title, time, location, recurrence, `properties` | Includes status, transparency, class, priority and DISPLAY alarms **including alarm text** | CLI/MCP definitions expose structured fields, not raw ICS |
+| `description` | VEVENT `DESCRIPTION` only for primary DAV-created records, even after owner edits | Separate field; ICS file export uses `X-SCHEDULE-DESCRIPTION` |
+| `notes` including moved-instance notes | Hidden; protected against primary writes | ICS file export can include them as `DESCRIPTION`; never share an unchecked export |
+| Organizer and attendees | Explicit mailboxes and supported parameters, not local owner/self labels, contact IDs or private-only rows | Roster retains private associations |
+
+The disposable lab writer uses the file text mapping, not the primary privacy policy. Primary DAV rejects incoming `X-SCHEDULE-DESCRIPTION`. On replacement it preserves private-only rows and links by exact guest address, rejecting guest loss or organizer omission. Owner roster replacement is a separate, trusted action. See the [matrix and limits](../packages/schedule-dav/README.md#primary-compatibility-matrix).
 
 ### Logical schema
 

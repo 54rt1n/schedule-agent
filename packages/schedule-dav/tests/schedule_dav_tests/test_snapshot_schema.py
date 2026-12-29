@@ -98,7 +98,7 @@ async def test_wal(profile):
         "DROP TRIGGER contact_unique_email_update",
         "DROP TRIGGER contact_unique_email_insert; CREATE TRIGGER contact_unique_email_insert AFTER INSERT ON contact BEGIN SELECT 1; END",
         "ALTER TABLE contact DROP COLUMN phone_label",
-        "PRAGMA user_version=4",
+        "PRAGMA user_version=6",
         "PRAGMA user_version=0",
         "CREATE TABLE dav_identity(fake TEXT)",
         "CREATE TABLE unrelated(k INTEGER)",

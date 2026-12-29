@@ -8,7 +8,10 @@ One contact UUID identifies one person. No matching, merging or deduplication by
 
 **Other fields.** Keep display name and private free-form notes, not structured name guesses. Defer given/family names, organizations, postal addresses (may be shared), dates, photos, groups and extension properties until explicit mapping and retention policies exist. Future unmapped properties belong on the same UUID, never a shadow editable card. Do not import unsupported fields silently. Never expose notes or MyOrg relationship documents by default. The disposable CardDAV binding is read-only and limited to selected contacts.
 
-**Timed event roster.** `participants` is a replacement array. For example, `[{"contact_id":"CONTACT-UUID","attendee":{"address":"mailto:alex@example.org","partstat":"ACCEPTED"}}]` links an explicit guest snapshot to a contact in this profile. Substitute the actual UUID. A phone-only contact can participate with just `contact_id`; an external guest needs only `attendee`. Neither name nor address establishes a link. A change of contact preference never rewrites the saved mailbox or response. The organizer is a separate public address object.
+**Timed event roster.** `participants` is a replacement array. CLI and MCP accept
+`{"contact":"Alex Smith"}` or `{"contact":"alex@example.org"}` instead of passing a
+UUID. The lookup must match one person in this profile and stores only the ID.
+An explicit `attendee` is independent of this private lookup. For example, `[{"contact_id":"CONTACT-UUID","attendee":{"address":"mailto:alex@example.org","partstat":"ACCEPTED"}}]` links an explicit guest snapshot to a contact in this profile. Substitute the actual UUID. A phone-only contact can participate with just `contact_id`; an external guest needs only `attendee`. Neither name nor address establishes a link. A change of contact preference never rewrites the saved mailbox or response. The organizer is a separate public address object.
 
 To unlink, retain `attendee` but omit `contact_id`; to remove the public guest but retain private membership, do the reverse. Keep all other rows in the replacement. `[]` removes everyone. Unlink before deleting a contact. Private links are not exported or inferred on import. Public RPC edits cannot assign private links or replace linked rosters. No invitation delivery is implied.
 

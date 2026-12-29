@@ -2,8 +2,6 @@
 
 import os
 from dataclasses import dataclass
-from functools import cache
-from importlib.metadata import entry_points
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from .contracts import CalendarConfig
 from .core.settings import Settings
 from .db.service import DatabaseService
-from .readiness import Objects, require_current
+from .readiness import require_current
 from .storage import initialize_schema, read_config
 
 
@@ -39,18 +37,6 @@ async def open_store(settings: Settings) -> DatabaseService:
     return await open_profile(Path(url.database), create=config)
 
 
-@cache
-def _extension() -> Objects | None:
-    # Only installed code supplies declarations. Never import a name read from a profile.
-    providers = entry_points(group="schedule_core.sqlite_schema")
-    if not providers:
-        return None
-    if len(providers) != 1:
-        raise ValueError("Ambiguous installed profile schema declarations")
-    (provider,) = providers
-    return provider.load()
-
-
 def _engine(path: Path, mode: str) -> AsyncEngine:
     url = URL.create(
         "sqlite+aiosqlite", database=path.as_uri(), query={"mode": mode, "uri": "true"}
@@ -65,7 +51,7 @@ class _Profile:
 
     def check(self, conn: Connection) -> None:
         self.pin(conn)
-        require_current(conn, extension=_extension())
+        require_current(conn)
 
     def pin(self, conn: Connection) -> None:
         actual = conn.exec_driver_sql("PRAGMA database_list").first()
@@ -117,7 +103,7 @@ async def _create(path: Path, config: CalendarConfig) -> None:
             await initialize_schema(db)
             async with engine.connect() as conn:
                 await conn.exec_driver_sql("BEGIN")
-                await conn.run_sync(require_current, extension=_extension())
+                await conn.run_sync(require_current)
         finally:
             await db.close()
         if publish_config:

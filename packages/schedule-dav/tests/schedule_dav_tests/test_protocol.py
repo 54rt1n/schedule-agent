@@ -93,12 +93,14 @@ async def dav(tmp_path):
 @pytest.mark.asyncio
 async def test_read_only_privacy(dav):
     data, call = dav
+    person = cli(data, "contacts", "create", "--name", "PRIVATE-person")["contact_id"]
     uid = create(
         data,
         "Weekly",
         start_time="2030-03-04T09:00:00-06:00",
         end_time="2030-03-04T10:00:00-06:00",
         rrule="FREQ=WEEKLY;COUNT=5",
+        participants=[{"contact": "PRIVATE-person"}],
         notes="PRIVATE-master",
         description="PRIVATE-description",
     )
@@ -122,7 +124,9 @@ async def test_read_only_privacy(dav):
         assert body.decode().splitlines() == props[C + "calendar-data"].text.splitlines()
         assert body.count(b"BEGIN:VEVENT") == count
         assert b"PRIVATE-" not in body and b"DESCRIPTION" not in body
+        assert person.encode() not in body and b"ATTENDEE" not in body
     master = cli(data, "events", "get", uid)["event"]
+    assert master["participants"] == [{"contact_id": person, "attendee": None}]
     assert master["notes"] == "PRIVATE-master"
     assert master["description"] == "PRIVATE-description"
     assert cli(data, "events", "get", day)["event"]["notes"] == "PRIVATE-item"
